@@ -18,7 +18,7 @@
 #include <numeric>
 
 #include "glog/logging.h"
-#include "matrix_utils.h"
+#include "utils/matrix_utils.h"
 
 
 #define METHOD_V1

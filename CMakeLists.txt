@@ -1,32 +1,33 @@
 cmake_minimum_required(VERSION 3.20)
 
-# set(CMAKE_CUDA_COMPILER /usr/local/cuda-12.2/bin/nvcc)
 project(MyCudaProject LANGUAGES CXX CUDA)
 
-find_package(CUDAToolkit REQUIRED)
+find_package(CUDA REQUIRED)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 
-find_package(Glog REQUIRED)
+# dependencies
+include(cmake/CPM.cmake)
+set(BUILD_TESTING OFF)
+CPMAddPackage("gh:google/glog@0.7.1")
+set(ABSL_PROPAGATE_CXX_STD ON)
+CPMAddPackage("gh:abseil/abseil-cpp#20240722.0")
+CPMAddPackage("gh:google/googletest@1.15.2")
+set(BENCHMARK_ENABLE_TESTING OFF)
+CPMAddPackage("gh:google/benchmark@1.7.1")
 
-add_subdirectory(third_party/abseil-cpp)
-link_libraries(absl::random_random glog)
+# set(CMAKE_CUDA_ARCHITECTURES 80)
 
-add_subdirectory(utils)
-link_libraries(utils)
+file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
+file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
 
-file(GLOB SOURCES src/*.cu)
-include_directories(include utils)
+add_library(${PROJECT_NAME} ${headers} ${sources})
+set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CUDA)
+target_link_libraries(${PROJECT_NAME} PRIVATE absl::random_random glog::glog)
+target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fsanitize=address -g")
-
-foreach(source_file ${SOURCES})
-    get_filename_component(target_name ${source_file} NAME_WE)
-    add_executable(${target_name} ${source_file})
-    set_target_properties(${target_name} PROPERTIES
-        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
-    )
-endforeach(source_file ${SOURCES})
+enable_testing()
+add_subdirectory(test)
