@@ -1,15 +1,25 @@
 #!/bin/bash
 
-suitsparse_path=dataset/suitsparse
-
-mkdir -p $suitsparse_path
-for url in $(cat suitsparse.txt | head -n 500);
+suitesparse_path=dataset/suitesparse
+mkdir -p $suitesparse_path
+while IFS= read -r url
 do
-    name=$(echo $url | awk -F '/' '{print $NF}' | cut -d '.' -f 1)
-    dir=$suitsparse_path/$name
-    if [ ! -d $dir ]; then
-        wget $url -P $suitsparse_path
-        tar -xf $suitsparse_path/$name.tar.gz -C $suitsparse_path
-        rm $suitsparse_path/$name.tar.gz
+    basename=$(echo "$url" | awk -F '/' '{print $NF}')
+    name=$(echo "$basename" | cut -d '.' -f 1)
+    dir=$suitesparse_path/$name
+    if [ ! -d "$dir" ]; then
+        (
+        wget "$url" -P $suitesparse_path
+        tar -xf "$suitesparse_path/$basename" -C $suitesparse_path
+        rm "$suitesparse_path/$basename"
+        )&
     fi
-done
+done < suitesparse.txt
+
+dlmc_path=dataset/dlmc
+dlmc_url='https://storage.googleapis.com/sgk-sc2020/dlmc.tar.gz'
+if [ ! -d "$dlmc_path" ]; then
+    wget $dlmc_url -P dataset
+    tar -xf "dataset/dlmc.tar.gz" -C dataset
+    rm dataset/dlmc.tar.gz
+fi
