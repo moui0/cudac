@@ -1,16 +1,18 @@
 #include "timer.h"
 
-#include <cassert>
-#include <cstdio>
 #include <cuda_device_runtime_api.h>
 #include <cuda_runtime_api.h>
 #include <driver_types.h>
+#include <cassert>
+#include <cstdio>
 #include <numeric>
+
+#include <gtest/gtest.h>
 
 const int len = 1 << 24;
 unsigned nums[len];
 
-__global__ void reduce1(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce1(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -32,7 +34,7 @@ __global__ void reduce1(unsigned *gin, unsigned *gout, unsigned len) {
   }
 }
 
-__global__ void reduce2(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce2(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -55,7 +57,7 @@ __global__ void reduce2(unsigned *gin, unsigned *gout, unsigned len) {
   }
 }
 
-__global__ void reduce3(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce3(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x + threadIdx.x;
 
@@ -77,7 +79,7 @@ __global__ void reduce3(unsigned *gin, unsigned *gout, unsigned len) {
   }
 }
 
-__global__ void reduce4(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce4(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x * 2 + threadIdx.x;
 
@@ -99,7 +101,7 @@ __global__ void reduce4(unsigned *gin, unsigned *gout, unsigned len) {
   }
 }
 
-__device__ void warp_reduce(volatile unsigned *smem, unsigned tid) {
+__device__ void warp_reduce(volatile unsigned* smem, unsigned tid) {
   smem[tid] += smem[tid + 32];
   smem[tid] += smem[tid + 16];
   smem[tid] += smem[tid + 8];
@@ -108,7 +110,7 @@ __device__ void warp_reduce(volatile unsigned *smem, unsigned tid) {
   smem[tid] += smem[tid + 1];
 }
 
-__global__ void reduce5(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce5(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x * 2 + threadIdx.x;
 
@@ -133,7 +135,7 @@ __global__ void reduce5(unsigned *gin, unsigned *gout, unsigned len) {
 }
 
 template <unsigned blockSize>
-__device__ void warp_reduce(volatile unsigned *smem, unsigned tid) {
+__device__ void warp_reduce(volatile unsigned* smem, unsigned tid) {
   if (blockSize >= 64)
     smem[tid] += smem[tid + 32];
   if (blockSize >= 32)
@@ -149,7 +151,7 @@ __device__ void warp_reduce(volatile unsigned *smem, unsigned tid) {
 }
 
 template <unsigned blockSize>
-__global__ void reduce6(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce6(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x * 2 + threadIdx.x;
 
@@ -188,7 +190,7 @@ __global__ void reduce6(unsigned *gin, unsigned *gout, unsigned len) {
 }
 
 template <unsigned blockSize>
-__global__ void reduce7(unsigned *gin, unsigned *gout, unsigned len) {
+__global__ void reduce7(unsigned* gin, unsigned* gout, unsigned len) {
   unsigned tid = threadIdx.x;
   unsigned i = blockIdx.x * blockDim.x * 2 + threadIdx.x;
   unsigned gridSize = blockSize * 2 * gridDim.x;
@@ -229,13 +231,15 @@ __global__ void reduce7(unsigned *gin, unsigned *gout, unsigned len) {
   }
 }
 
-void gen_input(unsigned *nums, int len) { std::iota(nums, nums + len, 0); }
+void gen_input(unsigned* nums, int len) {
+  std::iota(nums, nums + len, 0);
+}
 
-unsigned cpu_reduce(unsigned *nums, int len) {
+unsigned cpu_reduce(unsigned* nums, int len) {
   return std::accumulate(nums, nums + len, 0);
 }
 
-unsigned gpu_reduce(unsigned *nums, int len) {
+unsigned gpu_reduce(unsigned* nums, int len) {
   cudaDeviceProp prop;
   assert(!cudaGetDeviceProperties(&prop, 0));
 
@@ -264,8 +268,6 @@ unsigned gpu_reduce(unsigned *nums, int len) {
   return std::accumulate(out, out + nblocks, 0);
 }
 
-int main() {
-  gen_input(nums, len);
-  assert(cpu_reduce(nums, len) == gpu_reduce(nums, len));
-  return 0;
+TEST(ReductionTest, Reduction6) {
+  EXPECT_EQ(cpu_reduce(nums, len), gpu_reduce(nums, len));
 }

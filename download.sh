@@ -8,11 +8,9 @@ do
     name=$(echo "$basename" | cut -d '.' -f 1)
     dir=$suitesparse_path/$name
     if [ ! -d "$dir" ]; then
-        (
         wget "$url" -P $suitesparse_path
         tar -xf "$suitesparse_path/$basename" -C $suitesparse_path
         rm "$suitesparse_path/$basename"
-        )&
     fi
 done < suitesparse.txt
 
