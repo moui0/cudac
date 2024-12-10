@@ -76,6 +76,9 @@ def main(
     rng_step = 32
     rng = defaultdict(int)
 
+    cov_step = 0.25
+    cov = defaultdict(int)
+
     with Progress(
         TextColumn("{task.description}"),
         SpinnerColumn(),
@@ -104,6 +107,10 @@ def main(
 
                     r = int(np.max(lens) - np.min(lens))
                     rng[int(r // rng_step * rng_step)] += 1
+
+                    if avg != 0.0:
+                        c = float(np.std(lens / avg))
+                        cov[floor(c / cov_step) * cov_step] += 1
 
                     completed += 1
                     progress.update(
@@ -139,6 +146,11 @@ def main(
     plot.bar(list(rng.keys()), list(rng.values()), align="edge", width=rng_step)
     plot.xscale("log", base=2)
     plot.savefig(result_dir / "range.png", dpi=1000)
+    plot.cla()
+
+    plot.bar(list(cov.keys()), list(cov.values()), align="edge", width=cov_step)
+    plot.xscale("log", base=2)
+    plot.savefig(result_dir / "cov.png", dpi=1000)
     plot.cla()
 
 

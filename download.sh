@@ -34,4 +34,5 @@ if [ ! -d "$dtc_path" ]; then
     mkdir -p $dtc_path/reordered
     tar -xf $origin_path -C $dtc_path/origin
     tar -xf $reordered_path -C $dtc_path/reordered
+    rm $origin_path $reordered_path
 fi
