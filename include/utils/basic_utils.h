@@ -3,6 +3,8 @@
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <glog/logging.h>
+
 #include <cstring>
 
 namespace SPC {
@@ -257,7 +259,13 @@ __device__ __forceinline__ short8 Load(const short8* address) {
   do {                                                      \
     cudaError_t status = code;                              \
     std::string err = cudaGetErrorString(status);           \
-    if(status!=cudaSuccess) std::cout<<"CUDA Error: " << err; \
+    CHECK_EQ(status, cudaSuccess) << "CUDA Error: " << err; \
+  } while (0)
+
+#define CUSPARSE_CALL(code)                                        \
+  do {                                                             \
+    cusparseStatus_t status = code;                                \
+    CHECK_EQ(status, CUSPARSE_STATUS_SUCCESS) << "CuSparse Error"; \
   } while (0)
 
 

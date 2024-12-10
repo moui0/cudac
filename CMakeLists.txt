@@ -3,6 +3,7 @@ cmake_minimum_required(VERSION 3.20)
 project(MyCudaProject LANGUAGES CXX CUDA)
 
 find_package(CUDA REQUIRED)
+find_package(CUDAToolkit REQUIRED)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,17 +16,18 @@ set(BUILD_TESTING OFF)
 CPMAddPackage("gh:google/glog@0.7.1")
 set(ABSL_PROPAGATE_CXX_STD ON)
 CPMAddPackage("gh:abseil/abseil-cpp#20240722.0")
+CPMAddPackage("gh:google/googletest@1.15.2")
 set(BENCHMARK_ENABLE_TESTING OFF)
-CPMAddPackage("gh:google/benchmark@1.7.1")
+CPMAddPackage("gh:google/benchmark@1.9.1")
 
 # set(CMAKE_CUDA_ARCHITECTURES 80)
 
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
-file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
+file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
 
 add_library(${PROJECT_NAME} ${headers} ${sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CUDA)
-target_link_libraries(${PROJECT_NAME} PUBLIC absl::random_random glog::glog)
+target_link_libraries(${PROJECT_NAME} PUBLIC absl::random_random glog::glog CUDA::cusparse)
 target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 enable_testing()

@@ -1,5 +1,6 @@
-build
 .cache
-dataset
-*.png
 .clangd
+*.png
+dataset
+build
+release
