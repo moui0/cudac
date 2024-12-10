@@ -32,3 +32,5 @@ target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/i
 
 enable_testing()
 add_subdirectory(test)
+
+add_subdirectory(benchmark)
