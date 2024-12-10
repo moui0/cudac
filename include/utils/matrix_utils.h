@@ -166,18 +166,17 @@ public:
 
   Swizzle RowSwizzle() const { return row_swizzle_; }
 
-  int *row_indices_1; // for complete-block
-  int *row_indices_2; // for residue-part
+  int *row_indices_1 = nullptr; // for complete-block
+  int *row_indices_2 = nullptr; // for residue-part
   int nr1 = 0, nr2 = 0;
 
   //  for segment info
-  int *seg_row_indices;
-  int *seg_st_offsets;
-  int n_segs;
+  int *seg_row_indices = nullptr;
+  int *seg_st_offsets = nullptr;
+  int n_segs = 0;
 
-  int *seg_row_indices_residue;
-  int n_segs_residue;
-  ;
+  int *seg_row_indices_residue = nullptr;
+  int n_segs_residue = 0;
 
 protected:
   SparseMatrix()
@@ -296,16 +295,16 @@ public:
 
   Swizzle RowSwizzle() const { return row_swizzle_; }
 
-  int *row_indices_1;
-  int *row_indices_2;
+  int *row_indices_1 = nullptr;
+  int *row_indices_2 = nullptr;
   int nr1;
   int nr2;
 
-  int *seg_row_indices;
-  int *seg_st_offsets;
+  int *seg_row_indices = nullptr;
+  int *seg_st_offsets = nullptr;
   int n_segs;
 
-  int *seg_row_indices_residue;
+  int *seg_row_indices_residue = nullptr;
   int n_segs_residue;
 
 protected:
