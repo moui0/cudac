@@ -1,6 +1,6 @@
 #include "absl/random/random.h"
-#include "spmm_basic.h"
-#include "spmm_cusparse.h"
+#include "spmm/basic.h"
+#include "spmm/cusparse.h"
 #include "timer.h"
 #include "utils/matrix_utils.h"
 
