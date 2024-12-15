@@ -20,7 +20,7 @@ CPMAddPackage("gh:google/googletest@1.15.2")
 set(BENCHMARK_ENABLE_TESTING OFF)
 CPMAddPackage("gh:google/benchmark@1.9.1")
 
-# set(CMAKE_CUDA_ARCHITECTURES 80)
+set(CMAKE_CUDA_ARCHITECTURES 70 80)
 
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
