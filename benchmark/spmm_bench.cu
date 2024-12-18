@@ -37,7 +37,7 @@ static void BM_SpMM_CuSparse(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    cu.call(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu);
+    cu.call();
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);
@@ -139,13 +139,38 @@ static void BM_SpMM_Basic0(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    dim3 grid_dim(m);
-    dim3 block_dim(128);
-    spmm0_1<<<grid_dim, block_dim>>>(
-        sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-        dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-        sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-        dense_matrix_gpu.Values(), output_matrix_gpu.Values());
+    spmm0_1(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
+            dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
+            sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
+            dense_matrix_gpu.Values(), output_matrix_gpu.Values());
+    CUDA_CALL(cudaGetLastError());
+
+    timer.stop();
+    state.SetIterationTime(timer.elapsed_ms() / 1000);
+  }
+  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) * nnz * k);
+}
+
+static void BM_SpMM_Tile2D(benchmark::State& state) {
+  const int m = state.range(0);
+  const int n = state.range(1);
+  const int k = state.range(2);
+  const int nnz = state.range(3);
+
+  absl::BitGen generator;
+  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, n, nnz, SPC::RANDOM_UNIFORM,
+                                                 &generator, SPC::IDENTITY, 0);
+  SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(n, k, &generator);
+
+  for (auto _ : state) {
+    GpuTimer timer;
+    timer.start();
+
+    spmm_tile(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
+              dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
+              sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
+              dense_matrix_gpu.Values(), output_matrix_gpu.Values());
     CUDA_CALL(cudaGetLastError());
 
     timer.stop();
@@ -158,5 +183,6 @@ BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Basic0)->Apply(BenchmarkArgs)->UseManualTime();
+BENCHMARK(BM_SpMM_Tile2D)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();

@@ -34,8 +34,7 @@ class SpMMCuSparse {
     CUSPARSE_CALL(cusparseDestroy(handle));
   }
 
-  void call(SPC::CudaSparseMatrix<float>& a, SPC::CudaMatrix<float>& b,
-            SPC::CudaMatrix<float>& c) {
+  void call() {
     CUSPARSE_CALL(cusparseSpMM(handle, CUSPARSE_OPERATION_NON_TRANSPOSE,
                                CUSPARSE_OPERATION_NON_TRANSPOSE, &alpha, matA,
                                matB, &beta, matC, CUDA_R_32F,
@@ -51,9 +50,10 @@ class SpMMCuSparse {
   float beta = 0.0f;
 };
 
-void spmm_cusparse(SPC::CudaSparseMatrix<float>& a, SPC::CudaMatrix<float>& b,
-                   SPC::CudaMatrix<float>& c) {
-                    SpMMCuSparse(a, b, c).call(a, b, c);
-                   }
+inline void spmm_cusparse(SPC::CudaSparseMatrix<float>& a,
+                          SPC::CudaMatrix<float>& b,
+                          SPC::CudaMatrix<float>& c) {
+  SpMMCuSparse(a, b, c).call();
+}
 
 #endif  // __SPMM_CUSPARSE_H__
