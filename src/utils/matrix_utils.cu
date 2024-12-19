@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <numeric>
 
@@ -741,7 +742,25 @@ int compare0(const void *a, const void *b)
   return 0;
 }
 
-SparseMatrix::SparseMatrix(const std::string& file_path, Swizzle row_swizzle,int pad_rows_to) {
+SparseMatrix::SparseMatrix(const std::string& file_path, Swizzle row_swizzle, int pad_rows_to) {
+  InitFromMTX(file_path, row_swizzle, pad_rows_to);
+}
+
+SparseMatrix::SparseMatrix(const std::string &file_path, FileType type, Swizzle row_swizzle, int pad_rows_to) {
+  switch (type) {
+  case MTX:
+    InitFromMTX(file_path, row_swizzle, pad_rows_to);
+    break;
+  case SMTX:
+    InitFromSMTX(file_path, row_swizzle, pad_rows_to);
+    break;
+  case NPZ:
+    InitFromSMTX(file_path, row_swizzle, pad_rows_to);
+    break;
+  }
+}
+
+void SparseMatrix::InitFromMTX(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to) {
 
   // printf("begin reading...\n");
 
@@ -903,6 +922,49 @@ SparseMatrix::SparseMatrix(const std::string& file_path, Swizzle row_swizzle,int
 
   seg_row_indices_residue = nullptr;
   n_segs_residue = 0;
+}
+
+void SparseMatrix::InitFromSMTX(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to) {
+  CHECK(pad_rows_to == 1);
+
+  auto fp = fopen(file_path.c_str(), "r");
+  fscanf(fp, "%d, %d, %d", &rows_, &columns_, &nonzeros_);
+  row_offsets_ = new int[rows_ + 1];
+  column_indices_ = new int[nonzeros_];
+  values_ = new float[nonzeros_];
+  for (int i = 0; i <= rows_; i++) {
+    fscanf(fp, "%d", &row_offsets_[i]);
+  }
+  for (int i = 0; i < nonzeros_; i++) {
+    fscanf(fp, "%d", &column_indices_[i]);
+    values_[i] = static_cast <float> (rand()) / static_cast <float> (RAND_MAX);
+  }
+
+  row_swizzle_ = row_swizzle;
+  pad_rows_to_ = pad_rows_to;
+
+  row_indices_ = new int[rows_];
+  if (row_swizzle_ == IDENTITY) {
+    IdentityRowSwizzle(rows_, row_offsets_, row_indices_);
+  } else {
+    SortedRowSwizzle(rows_, row_offsets_, row_indices_);
+  }
+
+  num_elements_with_padding_ = nonzeros_;
+
+  row_indices_1 = new int[rows_];
+  row_indices_2 = new int[rows_];
+
+  seg_row_indices = nullptr;
+  seg_st_offsets  = nullptr;
+  n_segs = 0;
+
+  seg_row_indices_residue = nullptr;
+  n_segs_residue = 0;
+}
+
+void SparseMatrix::InitFromNPZ(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to) {
+
 }
 
 template <typename T>

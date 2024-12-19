@@ -30,7 +30,7 @@ static void BM_SpMM_CuSparse(benchmark::State& state) {
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, n, nnz, SPC::RANDOM_UNIFORM,
                                                  &generator, SPC::IDENTITY, 0);
   SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
   SpMMCuSparse cu(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu);
 
   for (auto _ : state) {
@@ -55,10 +55,10 @@ static void BM_SpMM_Sputnik(benchmark::State& state) {
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, n, nnz, SPC::RANDOM_UNIFORM,
                                                  &generator, SPC::SORTED, 0);
   SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
 
   cudaStream_t stream;
-  cudaStreamCreate(&stream);
+  CUDA_CALL(cudaStreamCreate(&stream));
 
   for (auto _ : state) {
     GpuTimer timer;
@@ -93,7 +93,7 @@ static void BM_SpMM_RoDe(benchmark::State& state) {
   sparse_matrix.RowDivide2Segment(512, 4, 32);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
 
   cudaStream_t stream1, stream2;
   CUDA_CALL(cudaStreamCreate(&stream1));
@@ -133,7 +133,7 @@ static void BM_SpMM_Basic0(benchmark::State& state) {
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, n, nnz, SPC::RANDOM_UNIFORM,
                                                  &generator, SPC::IDENTITY, 0);
   SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
 
   for (auto _ : state) {
     GpuTimer timer;
@@ -161,7 +161,7 @@ static void BM_SpMM_Tile2D(benchmark::State& state) {
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, n, nnz, SPC::RANDOM_UNIFORM,
                                                  &generator, SPC::IDENTITY, 0);
   SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
 
   for (auto _ : state) {
     GpuTimer timer;

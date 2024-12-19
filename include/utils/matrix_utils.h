@@ -62,6 +62,12 @@ enum ElementDistribution {
   PERFECT_UNIFORM = 1
 };
 
+enum FileType {
+  MTX = 0,
+  SMTX = 1,
+  NPZ = 2,
+};
+
 // Prototype for CudaSparseMatrix s.t. we can reference in SparseMatrix API.
 template <typename Value> class CudaSparseMatrix;
 
@@ -103,6 +109,8 @@ public:
   // read sparse-matrix from file
   SparseMatrix(const std::string &file_path, Swizzle row_swizzle,
                int pad_rows_to);
+  
+  SparseMatrix(const std::string &file_path, FileType type, Swizzle row_swizzle,int pad_rows_to);
 
   ~SparseMatrix() {
     delete[] values_;
@@ -200,6 +208,9 @@ protected:
   Swizzle row_swizzle_;
 
   void InitFromCudaSparseMatrix(const CudaSparseMatrix<float> &sparse_matrix);
+  void InitFromMTX(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to);
+  void InitFromSMTX(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to);
+  void InitFromNPZ(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to);
 };
 
 /**
