@@ -19,4 +19,10 @@ void spmm_tile(int m, int k, int n, const int* __restrict__ row_offsets,
                const float* __restrict__ dense_matrix,
                float* __restrict__ output_matrix);
 
+void spmm_roma(int m, int k, int n, const int* __restrict__ row_offsets,
+               const int* __restrict__ column_indices,
+               const float* __restrict__ values,
+               const float* __restrict__ dense_matrix,
+               float* __restrict__ output_matrix);
+
 #endif  // __BASIC_H__

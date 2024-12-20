@@ -1,0 +1,352 @@
+#include <cassert>
+#include <concepts>
+
+#include "spmm/basic.h"
+#include "utils/common_utils.h"
+
+template <std::integral IndexScalar, std::floating_point ValueScalar,
+          typename IndexVector, typename ValueVector, IndexScalar Y,
+          IndexScalar K, IndexScalar X, IndexScalar BlockHeight,
+          IndexScalar BlockWidth>
+class ROMA {
+ public:
+  static constexpr int NScalarPerVector =
+      sizeof(ValueVector) / sizeof(ValueScalar);
+  static constexpr IndexScalar st_size = Y * K;
+  static constexpr IndexScalar dt_size = K * X / BlockWidth;
+  static constexpr IndexScalar ot_size = X / BlockWidth;
+
+  static constexpr int NVectorOpPerThreadK = K / BlockWidth / NScalarPerVector;
+  static constexpr int NScalarOpPerThreadK = K / BlockWidth;
+
+  static constexpr int NVectorOpPerThreadX = X / BlockWidth / NScalarPerVector;
+
+  static_assert(Y == BlockHeight);
+  static_assert(BlockHeight * BlockWidth == 32);
+  static_assert(sizeof(IndexVector) / sizeof(IndexScalar) ==
+                sizeof(ValueVector) / sizeof(ValueScalar));
+  // mask check
+  static_assert(NScalarPerVector <= BlockWidth);
+
+  class SparseTile {
+    const IndexVector* column_indices;
+    const ValueVector* values;
+    IndexVector* st_column_indices;
+    ValueVector* st_values;
+    const IndexScalar* t;
+    IndexScalar* s;
+
+   public:
+    __device__ __forceinline__ SparseTile(
+        IndexScalar offset, const IndexScalar* __restrict__ column_indices,
+        const ValueScalar* __restrict__ values, IndexScalar* st_column_indices,
+        ValueScalar* st_values)
+        : t(column_indices + offset),
+          s(st_column_indices + K * threadIdx.y),
+          column_indices(
+              reinterpret_cast<const IndexVector*>(column_indices + offset) +
+              threadIdx.x),
+          values(reinterpret_cast<const ValueVector*>(values + offset) +
+                 threadIdx.x),
+          st_column_indices(reinterpret_cast<IndexVector*>(st_column_indices +
+                                                           K * threadIdx.y) +
+                            threadIdx.x),
+          st_values(
+              reinterpret_cast<ValueVector*>(st_values + K * threadIdx.y) +
+              threadIdx.x) {}
+
+    __device__ __forceinline__ void load() {
+      // vector load
+      IndexVector* st_col = st_column_indices;
+      ValueVector* st_val = st_values;
+
+#pragma unroll
+      for (int i = 0; i < NVectorOpPerThreadK; i++) {
+        // TODO load opti
+        *st_col = *column_indices;  // TODO column indices * n
+        *st_val = *values;
+
+        st_col += BlockWidth;
+        st_val += BlockWidth;
+        column_indices += BlockWidth;
+        values += BlockWidth;
+      }
+    }
+
+    __device__ __forceinline__ void load_residue(int residue) {
+      // scalar load
+      int offset = threadIdx.x * (NScalarPerVector - 1);
+      IndexScalar* st_col =
+          reinterpret_cast<IndexScalar*>(st_column_indices) - offset;
+      ValueScalar* st_val = reinterpret_cast<ValueScalar*>(st_values) - offset;
+      const IndexScalar* col =
+          reinterpret_cast<const IndexScalar*>(column_indices) - offset;
+      const ValueScalar* val =
+          reinterpret_cast<const ValueScalar*>(values) - offset;
+      // assert(t + threadIdx.x == col);
+      // assert(s + threadIdx.x == st_col);
+
+#pragma unroll
+      for (int i = 0; i < NScalarOpPerThreadK; i++) {
+        if (residue <= static_cast<int>(threadIdx.x))
+          return;
+
+        // TODO load opti
+        *st_col = *col;  // TODO column indices * n
+        *st_val = *val;
+
+        st_col += BlockWidth;
+        st_val += BlockWidth;
+        col += BlockWidth;
+        val += BlockWidth;
+        residue -= BlockWidth;
+      }
+    }
+  };
+
+  class DenseTile {
+    IndexScalar n;
+    IndexScalar n_idx;
+    const IndexScalar* st_column_indices;
+    const ValueScalar* dense_matrix;
+    ValueVector* dt;
+
+   public:
+    __device__ __forceinline__
+    DenseTile(IndexScalar n, IndexScalar n_idx,
+              const IndexScalar* __restrict__ st_column_indices,
+              const ValueScalar* __restrict__ dense_matrix, ValueScalar* dt)
+        : n(n),
+          n_idx(n_idx),
+          st_column_indices(st_column_indices + K * threadIdx.y),
+          dense_matrix(dense_matrix),
+          dt(reinterpret_cast<ValueVector*>(dt)) {}
+
+    __device__ __forceinline__ void load() {
+      if (n_idx < n) {
+#pragma unroll
+        for (int i = 0; i < K; i++) {
+#pragma unroll
+          // TODO load balance between threads
+          for (int j = 0; j < NVectorOpPerThreadX; j++) {
+            dt[i * NVectorOpPerThreadX + j] =
+                *(reinterpret_cast<const ValueVector*>(
+                      dense_matrix + st_column_indices[i] * n + n_idx) +
+                  j);  // TODO column indices * n while loading sparse tile
+          }
+        }
+      }
+    }
+
+    __device__ __forceinline__ void load_residue(int residue) {
+      if (n_idx < n) {
+#pragma unroll
+        for (int i = 0; i < K; i++) {
+          if (i == residue)
+            break;
+#pragma unroll
+          for (int j = 0; j < NVectorOpPerThreadX; j++) {
+            dt[i * NVectorOpPerThreadX + j] =
+                *(reinterpret_cast<const ValueVector*>(
+                      dense_matrix + st_column_indices[i] * n + n_idx) +
+                  j);
+          }
+        }
+      }
+    }
+  };
+
+  class OutputTile {
+    const IndexScalar n;
+    IndexScalar m_idx;
+    IndexScalar n_idx;
+    ValueVector* output_matrix;
+    const ValueVector* ot;
+
+   public:
+    __device__ __forceinline__
+    OutputTile(IndexScalar n, IndexScalar m_idx, IndexScalar n_idx,
+               ValueScalar* __restrict__ output_matrix, const ValueScalar* ot)
+        : n(n),
+          m_idx(m_idx),
+          n_idx(n_idx),
+          output_matrix(reinterpret_cast<ValueVector*>(output_matrix +
+                                                       m_idx * n + n_idx)),
+          ot(reinterpret_cast<const ValueVector*>(ot)) {}
+
+    __device__ __forceinline__ void save() {
+      // TODO load balance between threads
+      if (n_idx < n) {
+#pragma unroll
+        for (int i = 0; i < NVectorOpPerThreadX; i++) {
+          output_matrix[i] = ot[i];
+        }
+      }
+    }
+  };
+
+  class Compute {
+    const ValueScalar* st;
+    const ValueScalar* dt;
+    ValueScalar* ot;
+
+   public:
+    __device__ __forceinline__ Compute(const ValueScalar* st,
+                                       const ValueScalar* dt, ValueScalar* ot)
+        : st(st + K * threadIdx.y), dt(dt), ot(ot) {}
+
+    __device__ __forceinline__ void tile_mac() {
+#pragma unroll
+      for (int i = 0; i < K; i++) {
+#pragma unroll
+        for (int j = 0; j < NScalarPerVector; j++) {
+          ot[j] += st[i] * dt[i * NScalarPerVector + j];
+        }
+      }
+    }
+
+    __device__ __forceinline__ void tile_mac_residue(int residue) {
+#pragma unroll
+      for (int i = 0; i < K; i++) {
+        if (i == residue)
+          break;
+#pragma unroll
+        for (int j = 0; j < NScalarPerVector; j++) {
+          ot[j] += st[i] * dt[i * NScalarPerVector + j];
+        }
+      }
+    }
+  };
+
+  __device__ __forceinline__ static void spmm(
+      IndexScalar m, IndexScalar k, IndexScalar n,
+      const IndexScalar* __restrict__ row_offsets,
+      const IndexScalar* __restrict__ column_indices,
+      const ValueScalar* __restrict__ values,
+      const ValueScalar* __restrict__ dense_matrix,
+      ValueScalar* __restrict__ output_matrix) {
+    IndexScalar m_idx = blockIdx.y * Y + threadIdx.y;
+    IndexScalar n_idx = blockIdx.x * X + threadIdx.x * NScalarPerVector;
+
+    if (m_idx >= m)
+      return;
+
+    IndexScalar start = row_offsets[m_idx];
+    IndexScalar masked = start & (NScalarPerVector - 1);
+    start = start & ~(NScalarPerVector - 1);  // align
+    IndexScalar end = row_offsets[m_idx + 1];
+    IndexScalar nnz = end - start;
+
+    // sparse tile
+    __shared__ IndexScalar st_column_indices[st_size];
+    __shared__ ValueScalar st_values[st_size];
+    SparseTile sparse_tile(start, column_indices, values, st_column_indices,
+                           st_values);
+
+    // dense tile
+    __align__(16) ValueScalar dt[dt_size] = {};
+    DenseTile dense_tile(n, n_idx, st_column_indices, dense_matrix, dt);
+
+    // output tile
+    __align__(16) ValueScalar ot[ot_size] = {};
+    OutputTile output_tile(n, m_idx, n_idx, output_matrix, ot);
+
+    Compute compute(st_values, dt, ot);
+
+    SPC::Barrier<BlockHeight, BlockWidth> barrier(threadIdx.y);
+
+    // compute
+    if (nnz >= K) {
+      sparse_tile.load();
+      barrier.Sync();
+      // mask leading elements
+      if (threadIdx.x < masked) {
+        st_column_indices[threadIdx.y * K + threadIdx.x] = 0;
+        st_values[threadIdx.y * K + threadIdx.x] = 0;
+      }
+      barrier.Sync();
+      dense_tile.load();
+      compute.tile_mac();
+      nnz -= K;
+    }
+    for (; nnz >= K; nnz -= K) {
+      barrier.Sync();
+      sparse_tile.load();
+      barrier.Sync();
+      dense_tile.load();
+      compute.tile_mac();
+    }
+    barrier.Sync();
+    // residue
+    sparse_tile.load_residue(nnz);
+    barrier.Sync();
+    dense_tile.load_residue(nnz);
+    compute.tile_mac_residue(nnz);
+
+    output_tile.save();
+  }
+};
+
+template <std::integral IndexScalar, std::floating_point ValueScalar,
+          typename IndexVector, typename ValueVector, IndexScalar Y,
+          IndexScalar K, IndexScalar X, IndexScalar BlockHeight,
+          IndexScalar BlockWidth>
+__global__ void spmm_roma_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
+                                 const IndexScalar* __restrict__ row_offsets,
+                                 const IndexScalar* __restrict__ column_indices,
+                                 const ValueScalar* __restrict__ values,
+                                 const ValueScalar* __restrict__ dense_matrix,
+                                 ValueScalar* __restrict__ output_matrix) {
+  ROMA<IndexScalar, ValueScalar, IndexVector, ValueVector, Y, K, X, BlockHeight,
+       BlockWidth>::spmm(m, k, n, row_offsets, column_indices, values,
+                         dense_matrix, output_matrix);
+}
+
+template <std::integral IndexScalar, std::floating_point ValueScalar,
+          typename IndexVector, typename ValueVector, IndexScalar Y,
+          IndexScalar K, IndexScalar X, IndexScalar BlockHeight,
+          IndexScalar BlockWidth>
+void spmm_roma(IndexScalar m, IndexScalar k, IndexScalar n,
+               const IndexScalar* __restrict__ row_offsets,
+               const IndexScalar* __restrict__ column_indices,
+               const ValueScalar* __restrict__ values,
+               const ValueScalar* __restrict__ dense_matrix,
+               ValueScalar* __restrict__ output_matrix) {
+  dim3 grid_dim(ceil(static_cast<float>(n) / X),
+                ceil(static_cast<float>(m) / Y));
+  dim3 block_dim(BlockWidth, BlockHeight);
+  spmm_roma_kernel<IndexScalar, ValueScalar, IndexVector, ValueVector, Y, K, X,
+                   BlockHeight, BlockWidth>
+      <<<grid_dim, block_dim>>>(m, k, n, row_offsets, column_indices, values,
+                                dense_matrix, output_matrix);
+}
+
+template void spmm_roma<int, float, int4, float4, 1, 32, 32, 1, 32>(
+    int m, int k, int n, const int* __restrict row_offsets,
+    const int* __restrict column_indices, const float* __restrict values,
+    const float* __restrict dense_matrix, float* __restrict output_matrix);
+
+template void spmm_roma<int, float, int2, float2, 2, 32, 32, 2, 16>(
+    int m, int k, int n, const int* __restrict row_offsets,
+    const int* __restrict column_indices, const float* __restrict values,
+    const float* __restrict dense_matrix, float* __restrict output_matrix);
+
+void spmm_roma(int m, int k, int n, const int* __restrict__ row_offsets,
+               const int* __restrict__ column_indices,
+               const float* __restrict__ values,
+               const float* __restrict__ dense_matrix,
+               float* __restrict__ output_matrix) {
+  if (n % 4 == 0) {
+    spmm_roma<int, float, int4, float4, 4, 32, 32, 4, 8>(
+        m, k, n, row_offsets, column_indices, values, dense_matrix,
+        output_matrix);
+  } else if (n % 2 == 0) {
+    spmm_roma<int, float, int2, float2, 2, 32, 32, 2, 16>(
+        m, k, n, row_offsets, column_indices, values, dense_matrix,
+        output_matrix);
+  } else {
+    spmm_roma<int, float, int, float, 1, 32, 32, 1, 32>(
+        m, k, n, row_offsets, column_indices, values, dense_matrix,
+        output_matrix);
+  }
+}

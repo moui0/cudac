@@ -1,4 +1,3 @@
-#include "absl/random/random.h"
 #include "spmm/basic.h"
 #include "spmm/cusparse.h"
 #include "spmm/rode/rode.h"
@@ -6,7 +5,9 @@
 #include "timer.h"
 #include "utils/matrix_utils.h"
 
+#include <absl/random/random.h>
 #include <benchmark/benchmark.h>
+
 #include <cstring>
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
@@ -179,10 +180,39 @@ static void BM_SpMM_Tile2D(benchmark::State& state) {
   state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) * nnz * k);
 }
 
+static void BM_SpMM_ROMA(benchmark::State& state) {
+  const int m = state.range(0);
+  const int n = state.range(1);
+  const int k = state.range(2);
+  const int nnz = state.range(3);
+
+  absl::BitGen generator;
+  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, n, nnz, SPC::RANDOM_UNIFORM,
+                                                 &generator, SPC::SORTED, 0);
+  SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
+
+  for (auto _ : state) {
+    GpuTimer timer;
+    timer.start();
+
+    spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
+              dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
+              sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
+              dense_matrix_gpu.Values(), output_matrix_gpu.Values());
+    CUDA_CALL(cudaGetLastError());
+
+    timer.stop();
+    state.SetIterationTime(timer.elapsed_ms() / 1000);
+  }
+  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) * nnz * k);
+}
+
 BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Basic0)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Tile2D)->Apply(BenchmarkArgs)->UseManualTime();
+BENCHMARK(BM_SpMM_ROMA)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();

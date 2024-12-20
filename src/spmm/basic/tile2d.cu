@@ -6,10 +6,7 @@ template <std::integral Index, std::floating_point Value, Index Y, Index K,
           Index X, Index BlockHeight, Index BlockWidth>
 class Tile2D {
  public:
-  typedef typename std::conditional<std::is_same<Value, double>::value, double4,
-                                    float4>::type ValueVector;
-
-  static constexpr int NValuePerVector = sizeof(ValueVector) / sizeof(Value);
+  static constexpr int NValuePerVector = 4;
   static constexpr Index st_size = Y * K;
   static constexpr Index dt_size = K * X / BlockWidth;
   static constexpr Index ot_size = X / BlockWidth;
