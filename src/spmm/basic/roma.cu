@@ -1,13 +1,11 @@
 #include <cassert>
-#include <concepts>
 
 #include "spmm/basic.h"
 #include "utils/common_utils.h"
 
-template <std::integral IndexScalar, std::floating_point ValueScalar,
-          typename IndexVector, typename ValueVector, IndexScalar Y,
-          IndexScalar K, IndexScalar X, IndexScalar BlockHeight,
-          IndexScalar BlockWidth>
+template <typename IndexScalar, typename ValueScalar, typename IndexVector,
+          typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
+          IndexScalar BlockHeight, IndexScalar BlockWidth>
 class ROMA {
  public:
   static constexpr int NScalarPerVector =
@@ -287,10 +285,9 @@ class ROMA {
   }
 };
 
-template <std::integral IndexScalar, std::floating_point ValueScalar,
-          typename IndexVector, typename ValueVector, IndexScalar Y,
-          IndexScalar K, IndexScalar X, IndexScalar BlockHeight,
-          IndexScalar BlockWidth>
+template <typename IndexScalar, typename ValueScalar, typename IndexVector,
+          typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
+          IndexScalar BlockHeight, IndexScalar BlockWidth>
 __global__ void spmm_roma_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
                                  const IndexScalar* __restrict__ row_offsets,
                                  const IndexScalar* __restrict__ column_indices,
@@ -302,10 +299,9 @@ __global__ void spmm_roma_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
                          dense_matrix, output_matrix);
 }
 
-template <std::integral IndexScalar, std::floating_point ValueScalar,
-          typename IndexVector, typename ValueVector, IndexScalar Y,
-          IndexScalar K, IndexScalar X, IndexScalar BlockHeight,
-          IndexScalar BlockWidth>
+template <typename IndexScalar, typename ValueScalar, typename IndexVector,
+          typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
+          IndexScalar BlockHeight, IndexScalar BlockWidth>
 void spmm_roma(IndexScalar m, IndexScalar k, IndexScalar n,
                const IndexScalar* __restrict__ row_offsets,
                const IndexScalar* __restrict__ column_indices,

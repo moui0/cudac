@@ -1,9 +1,7 @@
-#include <concepts>
-
 #include "spmm/basic.h"
 
-template <std::integral Index, std::floating_point Value, Index Y, Index K,
-          Index X, Index BlockHeight, Index BlockWidth>
+template <typename Index, typename Value, Index Y, Index K, Index X,
+          Index BlockHeight, Index BlockWidth>
 class Tile2D {
  public:
   static constexpr int NValuePerVector = 4;
@@ -210,8 +208,8 @@ class Tile2D {
   }
 };
 
-template <std::integral Index, std::floating_point Value, Index Y, Index K,
-          Index X, Index BlockHeight, Index BlockWidth>
+template <typename Index, typename Value, Index Y, Index K, Index X,
+          Index BlockHeight, Index BlockWidth>
 __global__ void spmm_tile_kernel(Index m, Index k, Index n,
                                  const Index* row_offsets,
                                  const Index* column_indices,
@@ -222,8 +220,8 @@ __global__ void spmm_tile_kernel(Index m, Index k, Index n,
       output_matrix);
 }
 
-template <std::integral Index, std::floating_point Value, Index Y, Index K,
-          Index X, Index BlockHeight, Index BlockWidth>
+template <typename Index, typename Value, Index Y, Index K, Index X,
+          Index BlockHeight, Index BlockWidth>
 void spmm_tile(Index m, Index k, Index n, const Index* row_offsets,
                const Index* column_indices, const Value* values,
                const Value* dense_matrix, Value* output_matrix) {
