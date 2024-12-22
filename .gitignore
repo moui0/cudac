@@ -1,6 +1,6 @@
 .cache
 .clangd
-*.png
+result
 dataset
 build
 release
