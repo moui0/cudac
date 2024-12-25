@@ -27,28 +27,33 @@ class Benchmark(BaseModel):
         return self
 
 
-def main(path: Path):
-    with open(path) as f:
-        data = json.load(f)
-        benchmarks = [Benchmark.model_validate(bench) for bench in data["benchmarks"]]
+def main(path: List[Path]):
+    benchmarks: List[Benchmark] = []
+    for p in path:
+        with open(p) as f:
+            data = json.load(f)
+            benchmarks.extend([Benchmark.model_validate(bench) for bench in data["benchmarks"]])
 
     benchmarks.sort(key=lambda x: x.path)  # type: ignore
 
     table = Table(title="Speedup")
     table.add_column("Path", no_wrap=True)
-    table.add_column("Kernel")
-    table.add_column("Sppedup")
+    table.add_column("Kernel", no_wrap=True)
+    table.add_column("Sppedup", no_wrap=True)
 
     speedups: Dict[str, List[float]] = defaultdict(list)
     for p, group in groupby(benchmarks, lambda x: x.path):
-        result = {b.name: b.bytes_per_second for b in group}
-        result = {name: flops / result[baseline] for name, flops in result.items()}
+        result = {b.name: b.real_time for b in group}
+        assert len(result) == len(path)
+
+        result = {name: result[baseline] / real_time for name, real_time in result.items()}
         table.add_row(p, baseline, "1")
         for name, speedup in result.items():
             if name != baseline:
                 table.add_row("", name, f"{speedup:.2f}")
                 speedups[name].append(speedup)
         table.add_section()
+
     print(table)
 
     gmean = {
