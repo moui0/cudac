@@ -1,3 +1,4 @@
+#include <vector_types.h>
 #include <cassert>
 
 #include "spmm/basic.h"
@@ -16,7 +17,6 @@ class ROMA {
 
   static constexpr int NVectorOpPerThreadK = K / BlockWidth / NScalarPerVector;
   static constexpr int NScalarOpPerThreadK = K / BlockWidth;
-
   static constexpr int NVectorOpPerThreadX = X / BlockWidth / NScalarPerVector;
 
   static_assert(Y == BlockHeight);
@@ -26,18 +26,37 @@ class ROMA {
   // mask check
   static_assert(NScalarPerVector <= BlockWidth);
 
+  __device__ __forceinline__ static void mul(const int4 in, int f, int4* out) {
+    out->x = in.x * f;
+    out->y = in.y * f;
+    out->z = in.z * f;
+    out->w = in.w * f;
+  }
+
+  __device__ __forceinline__ static void mul(const int2 in, int f, int2* out) {
+    out->x = in.x * f;
+    out->y = in.y * f;
+  }
+
+  __device__ __forceinline__ static void mul(const int in, int f, int* out) {
+    *out = in * f;
+  }
+
   class SparseTile {
+    IndexScalar n;
     const IndexVector* column_indices;
     const ValueVector* values;
     IndexVector* st_column_indices;
     ValueVector* st_values;
 
    public:
-    __device__ __forceinline__ SparseTile(
-        IndexScalar offset, const IndexScalar* __restrict__ column_indices,
-        const ValueScalar* __restrict__ values, IndexScalar* st_column_indices,
-        ValueScalar* st_values)
-        : column_indices(
+    __device__ __forceinline__
+    SparseTile(IndexScalar n, IndexScalar offset,
+               const IndexScalar* __restrict__ column_indices,
+               const ValueScalar* __restrict__ values,
+               IndexScalar* st_column_indices, ValueScalar* st_values)
+        : n(n),
+          column_indices(
               reinterpret_cast<const IndexVector*>(column_indices + offset) +
               threadIdx.x),
           values(reinterpret_cast<const ValueVector*>(values + offset) +
@@ -56,8 +75,7 @@ class ROMA {
 
 #pragma unroll
       for (int i = 0; i < NVectorOpPerThreadK; i++) {
-        // TODO load opti
-        *st_col = *column_indices;  // TODO column indices * n
+        mul(__ldg(column_indices), n, st_col);
         *st_val = *values;
 
         st_col += BlockWidth;
@@ -83,8 +101,7 @@ class ROMA {
         if (residue <= static_cast<int>(threadIdx.x))
           return;
 
-        // TODO load opti
-        *st_col = *col;  // TODO column indices * n
+        mul(__ldg(col), n, st_col);
         *st_val = *val;
 
         st_col += BlockWidth;
@@ -97,9 +114,9 @@ class ROMA {
   };
 
   class DenseTile {
-    IndexScalar n;
-    IndexScalar n_idx;
-    const IndexScalar* st_column_indices;
+    const IndexScalar n;
+    const IndexScalar n_idx;
+    const IndexScalar* offset;
     const ValueScalar* dense_matrix;
     ValueVector* dt;
 
@@ -110,38 +127,37 @@ class ROMA {
               const ValueScalar* __restrict__ dense_matrix, ValueScalar* dt)
         : n(n),
           n_idx(n_idx),
-          st_column_indices(st_column_indices + K * threadIdx.y),
-          dense_matrix(dense_matrix),
+          offset(st_column_indices + K * threadIdx.y),
+          dense_matrix(dense_matrix + n_idx),
           dt(reinterpret_cast<ValueVector*>(dt)) {}
 
     __device__ __forceinline__ void load() {
-      if (n_idx < n) {
 #pragma unroll
-        for (int i = 0; i < K; i++) {
+      for (int i = 0; i < K; i++) {
+        const ValueVector* base =
+            reinterpret_cast<const ValueVector*>(dense_matrix + offset[i]);
 #pragma unroll
-          // TODO load balance between threads
-          for (int j = 0; j < NVectorOpPerThreadX; j++) {
-            dt[i * NVectorOpPerThreadX + j] =
-                *(reinterpret_cast<const ValueVector*>(
-                      dense_matrix + st_column_indices[i] * n + n_idx) +
-                  j);  // TODO column indices * n while loading sparse tile
+        for (int j = 0; j < NVectorOpPerThreadX; j++) {
+          if (n_idx + j * BlockWidth * NScalarPerVector < n) {
+            dt[i * NVectorOpPerThreadX + j] = __ldg(base);
+            base += BlockWidth;
           }
         }
       }
     }
 
     __device__ __forceinline__ void load_residue(int residue) {
-      if (n_idx < n) {
 #pragma unroll
-        for (int i = 0; i < K; i++) {
-          if (i == residue)
-            break;
+      for (int i = 0; i < K; i++) {
+        if (i == residue)
+          break;
+        const ValueVector* base =
+            reinterpret_cast<const ValueVector*>(dense_matrix + offset[i]);
 #pragma unroll
-          for (int j = 0; j < NVectorOpPerThreadX; j++) {
-            dt[i * NVectorOpPerThreadX + j] =
-                *(reinterpret_cast<const ValueVector*>(
-                      dense_matrix + st_column_indices[i] * n + n_idx) +
-                  j);
+        for (int j = 0; j < NVectorOpPerThreadX; j++) {
+          if (n_idx + j * BlockWidth * NScalarPerVector < n) {
+            dt[i * NVectorOpPerThreadX + j] = __ldg(base);
+            base += BlockWidth;
           }
         }
       }
@@ -150,8 +166,8 @@ class ROMA {
 
   class OutputTile {
     const IndexScalar n;
-    IndexScalar m_idx;
-    IndexScalar n_idx;
+    const IndexScalar m_idx;
+    const IndexScalar n_idx;
     ValueVector* output_matrix;
     const ValueVector* ot;
 
@@ -166,12 +182,11 @@ class ROMA {
                                                        m_idx * n + n_idx)),
           ot(reinterpret_cast<const ValueVector*>(ot)) {}
 
-    __device__ __forceinline__ void save() {
-      // TODO load balance between threads
-      if (n_idx < n) {
-#pragma unroll
-        for (int i = 0; i < NVectorOpPerThreadX; i++) {
-          output_matrix[i] = ot[i];
+    __device__ __forceinline__ void store() {
+      for (int i = 0; i < NVectorOpPerThreadX; i++) {
+        if (n_idx + i * BlockWidth * NScalarPerVector < n) {
+          *output_matrix = ot[i];
+          output_matrix += BlockWidth;
         }
       }
     }
@@ -218,7 +233,7 @@ class ROMA {
       const ValueScalar* __restrict__ dense_matrix,
       ValueScalar* __restrict__ output_matrix) {
     IndexScalar m_idx = blockIdx.y * Y + threadIdx.y;
-    IndexScalar n_idx = blockIdx.x * X + threadIdx.x * X / BlockWidth;
+    IndexScalar n_idx = blockIdx.x * X + threadIdx.x * NScalarPerVector;
 
     if (m_idx >= m)
       return;
@@ -232,7 +247,7 @@ class ROMA {
     // sparse tile
     __shared__ IndexScalar st_column_indices[st_size];
     __shared__ ValueScalar st_values[st_size];
-    SparseTile sparse_tile(start, column_indices, values, st_column_indices,
+    SparseTile sparse_tile(n, start, column_indices, values, st_column_indices,
                            st_values);
 
     // dense tile
@@ -278,7 +293,7 @@ class ROMA {
     dense_tile.load_residue(nnz);
     compute.tile_mac_residue(nnz);
 
-    output_tile.save();
+    output_tile.store();
   }
 };
 
