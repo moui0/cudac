@@ -19,7 +19,7 @@ class SpMMTest : public ::testing::Test {
  protected:
   SpMMTest()
       : generator(),
-        sparse_matrix(m, n, nnz, SPC::RANDOM_UNIFORM, &generator, SPC::IDENTITY,
+        sparse_matrix(m, n, nnz, SPC::RANDOM_UNIFORM, &generator, SPC::SORTED,
                       0),
         dense_matrix(n, k, &generator),
         output_matrix(m, k, &generator),
@@ -146,9 +146,10 @@ TEST_F(SpMMTest1, ROMASpMM) {
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
 
   spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-            dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-            sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-            dense_matrix_gpu.Values(), output_matrix_gpu.Values());
+            dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowIndices(),
+            sparse_matrix_gpu.RowOffsets(), sparse_matrix_gpu.ColumnIndices(),
+            sparse_matrix_gpu.Values(), dense_matrix_gpu.Values(),
+            output_matrix_gpu.Values());
   CUDA_CALL(cudaGetLastError());
 
   COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),

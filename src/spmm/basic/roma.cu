@@ -1,3 +1,5 @@
+#include <cuda_runtime_api.h>
+#include <driver_types.h>
 #include <vector_types.h>
 #include <cassert>
 
@@ -40,6 +42,25 @@ class ROMA {
 
   __device__ __forceinline__ static void mul(const int in, int f, int* out) {
     *out = in * f;
+  }
+
+  __device__ __forceinline__ static void acc(const float4 in, float f,
+                                             float4* out) {
+    out->x += in.x * f;
+    out->y += in.y * f;
+    out->z += in.z * f;
+    out->w += in.w * f;
+  }
+
+  __device__ __forceinline__ static void acc(const float2 in, float f,
+                                             float2* out) {
+    out->x += in.x * f;
+    out->y += in.y * f;
+  }
+
+  __device__ __forceinline__ static void acc(const float in, float f,
+                                             float* out) {
+    *out += in * f;
   }
 
   class SparseTile {
@@ -146,7 +167,9 @@ class ROMA {
       }
     }
 
-    __device__ __forceinline__ void load_residue(int residue) {
+    __device__ __forceinline__ void load_compute_residue(int residue,
+                                                         const ValueScalar* st,
+                                                         ValueScalar* ot) {
 #pragma unroll
       for (int i = 0; i < K; i++) {
         if (i == residue)
@@ -156,7 +179,7 @@ class ROMA {
 #pragma unroll
         for (int j = 0; j < NVectorOpPerThreadX; j++) {
           if (n_idx + j * BlockWidth * NScalarPerVector < n) {
-            dt[i * NVectorOpPerThreadX + j] = __ldg(base);
+            acc(__ldg(base), st[i], reinterpret_cast<ValueVector*>(ot) + j);
             base += BlockWidth;
           }
         }
@@ -172,9 +195,10 @@ class ROMA {
     const ValueVector* ot;
 
    public:
-    __device__ __forceinline__
-    OutputTile(IndexScalar n, IndexScalar m_idx, IndexScalar n_idx,
-               ValueScalar* __restrict__ output_matrix, const ValueScalar* ot)
+    __device__ __forceinline__ OutputTile(IndexScalar n, IndexScalar m_idx,
+                                          IndexScalar n_idx,
+                                          ValueScalar* output_matrix,
+                                          const ValueScalar* ot)
         : n(n),
           m_idx(m_idx),
           n_idx(n_idx),
@@ -183,6 +207,7 @@ class ROMA {
           ot(reinterpret_cast<const ValueVector*>(ot)) {}
 
     __device__ __forceinline__ void store() {
+#pragma unroll
       for (int i = 0; i < NVectorOpPerThreadX; i++) {
         if (n_idx + i * BlockWidth * NScalarPerVector < n) {
           *output_matrix = ot[i];
@@ -211,32 +236,23 @@ class ROMA {
         }
       }
     }
-
-    __device__ __forceinline__ void tile_mac_residue(int residue) {
-#pragma unroll
-      for (int i = 0; i < K; i++) {
-        if (i == residue)
-          break;
-#pragma unroll
-        for (int j = 0; j < X / BlockWidth; j++) {
-          ot[j] += st[i] * dt[i * X / BlockWidth + j];
-        }
-      }
-    }
   };
 
-  __device__ __forceinline__ static void spmm(
+  static __device__ __forceinline__ void spmm(
       IndexScalar m, IndexScalar k, IndexScalar n,
+      const IndexScalar* __restrict__ row_indices,
       const IndexScalar* __restrict__ row_offsets,
       const IndexScalar* __restrict__ column_indices,
       const ValueScalar* __restrict__ values,
       const ValueScalar* __restrict__ dense_matrix,
       ValueScalar* __restrict__ output_matrix) {
-    IndexScalar m_idx = blockIdx.y * Y + threadIdx.y;
-    IndexScalar n_idx = blockIdx.x * X + threadIdx.x * NScalarPerVector;
+    IndexScalar m_idx = blockIdx.x * Y + threadIdx.y;
+    IndexScalar n_idx = blockIdx.y * X + threadIdx.x * NScalarPerVector;
 
     if (m_idx >= m)
       return;
+
+    m_idx = __ldg(row_indices + m_idx);
 
     IndexScalar start = row_offsets[m_idx];
     IndexScalar masked = start & (NScalarPerVector - 1);
@@ -290,8 +306,7 @@ class ROMA {
     // residue
     sparse_tile.load_residue(nnz);
     barrier.Sync();
-    dense_tile.load_residue(nnz);
-    compute.tile_mac_residue(nnz);
+    dense_tile.load_compute_residue(nnz, st_values + threadIdx.y * K, ot);
 
     output_tile.store();
   }
@@ -300,67 +315,68 @@ class ROMA {
 template <typename IndexScalar, typename ValueScalar, typename IndexVector,
           typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
           IndexScalar BlockHeight, IndexScalar BlockWidth>
-__global__ void spmm_roma_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
-                                 const IndexScalar* __restrict__ row_offsets,
-                                 const IndexScalar* __restrict__ column_indices,
-                                 const ValueScalar* __restrict__ values,
-                                 const ValueScalar* __restrict__ dense_matrix,
-                                 ValueScalar* __restrict__ output_matrix) {
+__global__ void __launch_bounds__(BlockHeight* BlockWidth)
+    spmm_roma_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
+                     const IndexScalar* __restrict__ row_indices,
+                     const IndexScalar* __restrict__ row_offsets,
+                     const IndexScalar* __restrict__ column_indices,
+                     const ValueScalar* __restrict__ values,
+                     const ValueScalar* __restrict__ dense_matrix,
+                     ValueScalar* __restrict__ output_matrix) {
   ROMA<IndexScalar, ValueScalar, IndexVector, ValueVector, Y, K, X, BlockHeight,
-       BlockWidth>::spmm(m, k, n, row_offsets, column_indices, values,
-                         dense_matrix, output_matrix);
+       BlockWidth>::spmm(m, k, n, row_indices, row_offsets, column_indices,
+                         values, dense_matrix, output_matrix);
 }
 
 template <typename IndexScalar, typename ValueScalar, typename IndexVector,
           typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
           IndexScalar BlockHeight, IndexScalar BlockWidth>
-void spmm_roma(IndexScalar m, IndexScalar k, IndexScalar n,
-               const IndexScalar* __restrict__ row_offsets,
-               const IndexScalar* __restrict__ column_indices,
-               const ValueScalar* __restrict__ values,
-               const ValueScalar* __restrict__ dense_matrix,
-               ValueScalar* __restrict__ output_matrix) {
-  dim3 grid_dim(ceil(static_cast<float>(n) / X),
-                ceil(static_cast<float>(m) / Y));
+cudaError_t spmm_roma(IndexScalar m, IndexScalar k, IndexScalar n,
+                      const IndexScalar* __restrict__ row_indices,
+                      const IndexScalar* __restrict__ row_offsets,
+                      const IndexScalar* __restrict__ column_indices,
+                      const ValueScalar* __restrict__ values,
+                      const ValueScalar* __restrict__ dense_matrix,
+                      ValueScalar* __restrict__ output_matrix) {
+  dim3 grid_dim(ceil(static_cast<float>(m) / Y),
+                ceil(static_cast<float>(n) / X));
   dim3 block_dim(BlockWidth, BlockHeight);
   spmm_roma_kernel<IndexScalar, ValueScalar, IndexVector, ValueVector, Y, K, X,
-                   BlockHeight, BlockWidth>
-      <<<grid_dim, block_dim>>>(m, k, n, row_offsets, column_indices, values,
-                                dense_matrix, output_matrix);
+                   BlockHeight, BlockWidth><<<grid_dim, block_dim>>>(
+      m, k, n, row_indices, row_offsets, column_indices, values, dense_matrix,
+      output_matrix);
+  return cudaGetLastError();
 }
 
-template void spmm_roma<int, float, int4, float4, 1, 32, 32, 1, 32>(
-    int m, int k, int n, const int* __restrict row_offsets,
-    const int* __restrict column_indices, const float* __restrict values,
-    const float* __restrict dense_matrix, float* __restrict output_matrix);
+template cudaError_t spmm_roma<int, float, int4, float4, 1, 32, 32, 1, 32>(
+    int m, int k, int n, const int* __restrict row_indices,
+    const int* __restrict row_offsets, const int* __restrict column_indices,
+    const float* __restrict values, const float* __restrict dense_matrix,
+    float* __restrict output_matrix);
 
-template void spmm_roma<int, float, int2, float2, 2, 32, 32, 2, 16>(
-    int m, int k, int n, const int* __restrict row_offsets,
-    const int* __restrict column_indices, const float* __restrict values,
-    const float* __restrict dense_matrix, float* __restrict output_matrix);
+template cudaError_t spmm_roma<int, float, int2, float2, 2, 32, 32, 2, 16>(
+    int m, int k, int n, const int* __restrict row_indices,
+    const int* __restrict row_offsets, const int* __restrict column_indices,
+    const float* __restrict values, const float* __restrict dense_matrix,
+    float* __restrict output_matrix);
 
-void spmm_roma(int m, int k, int n, const int* __restrict__ row_offsets,
-               const int* __restrict__ column_indices,
-               const float* __restrict__ values,
-               const float* __restrict__ dense_matrix,
-               float* __restrict__ output_matrix) {
+cudaError_t spmm_roma(int m, int k, int n, const int* __restrict__ row_indices,
+                      const int* __restrict__ row_offsets,
+                      const int* __restrict__ column_indices,
+                      const float* __restrict__ values,
+                      const float* __restrict__ dense_matrix,
+                      float* __restrict__ output_matrix) {
   if (n % 4 == 0) {
-    if (n % 64 == 0) {
-      spmm_roma<int, float, int4, float4, 4, 32, 64, 4, 8>(
-          m, k, n, row_offsets, column_indices, values, dense_matrix,
-          output_matrix);
-    } else {
-      spmm_roma<int, float, int4, float4, 4, 32, 32, 4, 8>(
-          m, k, n, row_offsets, column_indices, values, dense_matrix,
-          output_matrix);
-    }
+    return spmm_roma<int, float, int4, float4, 4, 32, 32, 4, 8>(
+        m, k, n, row_indices, row_offsets, column_indices, values, dense_matrix,
+        output_matrix);
   } else if (n % 2 == 0) {
-    spmm_roma<int, float, int2, float2, 2, 32, 32, 2, 16>(
-        m, k, n, row_offsets, column_indices, values, dense_matrix,
+    return spmm_roma<int, float, int2, float2, 2, 32, 32, 2, 16>(
+        m, k, n, row_indices, row_offsets, column_indices, values, dense_matrix,
         output_matrix);
   } else {
-    spmm_roma<int, float, int, float, 1, 32, 32, 1, 32>(
-        m, k, n, row_offsets, column_indices, values, dense_matrix,
+    return spmm_roma<int, float, int, float, 1, 32, 32, 1, 32>(
+        m, k, n, row_indices, row_offsets, column_indices, values, dense_matrix,
         output_matrix);
   }
 }

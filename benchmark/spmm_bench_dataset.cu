@@ -182,11 +182,12 @@ static void ROMA(benchmark::State& state, const std::string& file_path, int N) {
     GpuTimer timer;
     timer.start();
 
-    spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-              dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-              sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-              dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(
+        spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
+                  dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowIndices(),
+                  sparse_matrix_gpu.RowOffsets(),
+                  sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
+                  dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);

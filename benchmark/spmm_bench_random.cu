@@ -65,13 +65,12 @@ static void BM_SpMM_Sputnik(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    SPC::SputnikSpmm(
+    CUDA_CALL(SPC::SputnikSpmm(
         sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
         dense_matrix_gpu.Columns(), sparse_matrix_gpu.Nonzeros(),
         sparse_matrix_gpu.RowIndices(), sparse_matrix_gpu.Values(),
         sparse_matrix_gpu.RowOffsets(), sparse_matrix_gpu.ColumnIndices(),
-        dense_matrix_gpu.Values(), output_matrix_gpu.Values(), stream);
-    CUDA_CALL(cudaGetLastError());
+        dense_matrix_gpu.Values(), output_matrix_gpu.Values(), stream));
     CUDA_CALL(cudaDeviceSynchronize());
 
     timer.stop();
@@ -196,11 +195,12 @@ static void BM_SpMM_ROMA(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-              dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-              sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-              dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-    CUDA_CALL(cudaGetLastError());
+    CUDA_CALL(
+        spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
+                  dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowIndices(),
+                  sparse_matrix_gpu.RowOffsets(),
+                  sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
+                  dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);
