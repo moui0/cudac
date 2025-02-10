@@ -57,14 +57,12 @@ class Batch {
     __device__ __forceinline__
     SparseTile(IndexScalar m, const IndexScalar* __restrict__ row_offsets,
                const IndexScalar* __restrict__ column_indices,
-               const ValueScalar* __restrict__ values,
-               IndexScalar* st_column_indices, ValueScalar* st_values)
+               const ValueScalar* __restrict__ values, ValueScalar* st_values)
         : m(m),
           row_offsets(row_offsets),
           column_indices(column_indices),
           values(values),
           next{},
-          st_column_indices(st_column_indices),
           st_values(st_values) {}
 
     __device__ __forceinline__ void load(IndexScalar row_idx,
@@ -81,16 +79,17 @@ class Batch {
         if (col_idx == 0) {
           next[i] = start;
         }
+        IndexScalar col = column_indices[next[i]];
+        ValueScalar val;
 #pragma unroll
         for (IndexScalar j = 0; j < K; j++) {
-          if (next[i] == end || column_indices[next[i]] >= col_idx + K) {
-            st_column_indices[st_row_idx * K + j] = -1;
-            st_values[st_row_idx * K + j] = 0;
-            break;
+          if (next[i] == end || col >= col_idx + K || col % K > j) {
+            val = 0;
+          } else {
+            val = values[next[i]];
+            col = column_indices[++next[i]];
           }
-          st_column_indices[st_row_idx * K + j] = column_indices[next[i]];
-          st_values[st_row_idx * K + j] = values[next[i]];
-          next[i]++;
+          st_values[st_row_idx * K + j] = val;
         }
         st_row_idx += BlockHeight * BlockWidth;
         row_idx += BlockHeight * BlockWidth;
@@ -189,32 +188,26 @@ class Batch {
 
   class Compute {
    public:
-    const IndexScalar* st_columns;
-    const ValueScalar* st_values;
+    const ValueScalar* st;
     const ValueVector* dt;
     ValueVector* ot;
-    __device__ __forceinline__ Compute(const IndexScalar* st_columns,
-                                       const ValueScalar* st_values,
+    __device__ __forceinline__ Compute(const ValueScalar* st,
                                        const ValueScalar* dt, ValueScalar* ot)
-        : st_columns(st_columns),
-          st_values(st_values),
+        : st(st),
           dt(reinterpret_cast<const ValueVector*>(dt)),
           ot(reinterpret_cast<ValueVector*>(ot)) {}
 
     __device__ __forceinline__ void tile_mac() {
-      // #pragma unroll
+#pragma unroll
       for (IndexScalar i = 0; i < NIterPerThreadY; i++) {
         IndexScalar st_row_idx = i * BlockHeight + threadIdx.y;
 #pragma unroll
         for (IndexScalar j = 0; j < K; j++) {
-          IndexScalar idx = st_row_idx * K + j;
-          if (st_columns[idx] == -1) {
-            break;
-          }
+          ValueScalar val = st[st_row_idx * K + j];
 #pragma unroll
           for (IndexScalar l = 0; l < NVectorOpPerThreadX; l++) {
-            acc(dt[st_columns[idx] % K * NVectorOpPerThreadX + l],
-                st_values[idx], ot + i * NVectorOpPerThreadX + l);
+            acc(dt[j * NVectorOpPerThreadX + l], val,
+                ot + i * NVectorOpPerThreadX + l);
           }
         }
       }
@@ -230,10 +223,8 @@ class Batch {
       ValueScalar* __restrict__ output_matrix) {
 
     // sparse tile
-    __shared__ IndexScalar st_column_indices[st_size];
-    __shared__ ValueScalar st_values[st_size];
-    SparseTile sparse_tile(m, row_offsets, column_indices, values,
-                           st_column_indices, st_values);
+    __shared__ ValueScalar st[st_size];
+    SparseTile sparse_tile(m, row_offsets, column_indices, values, st);
 
     // dense tile
     __align__(16) ValueScalar dt[dt_size] = {};
@@ -244,7 +235,7 @@ class Batch {
     OutputTile output_tile(m, n, output_matrix, ot);
 
     // compute
-    Compute compute(st_column_indices, st_values, dt, ot);
+    Compute compute(st, dt, ot);
 
     for (IndexScalar sparse_tile_row_idx = 0; sparse_tile_row_idx < m;
          sparse_tile_row_idx += Y) {
