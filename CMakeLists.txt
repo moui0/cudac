@@ -29,6 +29,8 @@ set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_OBJECTS OFF)
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h")
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
 
+set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xptxas -v")
+
 add_library(${PROJECT_NAME} ${headers} ${sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CUDA)
 target_link_libraries(${PROJECT_NAME} PUBLIC absl::random_random glog::glog CUDA::cusparse)

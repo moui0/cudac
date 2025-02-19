@@ -12,13 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <cuda_runtime_api.h>
+#include <driver_types.h>
 #include <algorithm>
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <numeric>
 
 #include "glog/logging.h"
+#include "utils/basic_utils.h"
 #include "utils/matrix_utils.h"
 
 
@@ -646,6 +651,19 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     CUDA_CALL(cudaMemcpy(seg_row_indices_residue,sparse_matrix.seg_row_indices_residue,sizeof(int)*n_segs_residue,cudaMemcpyHostToDevice));
   }
   
+  n_parts = sparse_matrix.n_parts;
+  n_rows = sparse_matrix.n_rows;
+  nnz_max = sparse_matrix.nnz_max;
+  if (n_parts > 0) {
+    CUDA_CALL(cudaMalloc((void **)&row_offsets_parts, n_parts * (n_rows + 1) * sizeof(uint16_t)));
+    CUDA_CALL(cudaMemcpy(row_offsets_parts, sparse_matrix.row_offsets_parts, n_parts * (n_rows + 1) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+
+    CUDA_CALL(cudaMalloc((void **)&column_indices_parts, n_parts * nnz_max * sizeof(uint8_t)));
+    CUDA_CALL(cudaMemcpy(column_indices_parts, sparse_matrix.column_indices_parts, n_parts * nnz_max * sizeof(uint8_t), cudaMemcpyHostToDevice));
+
+    CUDA_CALL(cudaMalloc((void **)&values_parts, n_parts * nnz_max * sizeof(float)));
+    CUDA_CALL(cudaMemcpy(values_parts, sparse_matrix.values_parts, n_parts * nnz_max * sizeof(float), cudaMemcpyHostToDevice));
+  }
 }
 
 Matrix::Matrix(int rows, int columns, absl::BitGen *generator) {
@@ -1148,6 +1166,56 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
   std::memcpy(seg_st_offsets,st_offsets_staging.data(),sizeof(int)*(n_segs+1));
   std::memcpy(seg_row_indices_residue,row_indices_residue_staging.data(),sizeof(int)*n_segs_residue);
 }
+
+  void SparseMatrix::Partation(int Y, int K) {
+    std::vector<std::vector<uint16_t>> _row_offsets_parts;
+    std::vector<std::vector<uint8_t>> _column_indices_parts;
+    std::vector<std::vector<float>> _values_parts;
+    nnz_max = 0;
+    for (int r = 0; r < Rows(); r += Y) {
+      std::vector<int> next(Y), end(Y);
+      for (int i = 0; i < Y; i++) {
+        if (r + i < Rows()) {
+          next[i] = RowOffsets()[r + i];
+          end[i] = RowOffsets()[r + i + 1];
+        }
+      }
+      for (int c = 0; c < Columns(); c += K) {
+        std::vector<uint16_t> row_offsets_part(1);
+        std::vector<uint8_t> column_indices_part;
+        std::vector<float> values_part;
+        for (int i = 0; i < Y; i++) {
+          if (r + i < Rows()) {
+            while (next[i] < end[i] && ColumnIndices()[next[i]] < c + K) {
+              column_indices_part.push_back(ColumnIndices()[next[i]] % K);
+              values_part.push_back(Values()[next[i]]);
+              next[i]++;
+            }
+            row_offsets_part.push_back(values_part.size());
+          }
+        }
+        nnz_max = std::max(nnz_max, int(values_part.size()));
+        _row_offsets_parts.push_back(row_offsets_part);
+        _column_indices_parts.push_back(column_indices_part);
+        _values_parts.push_back(values_part);
+      }
+    }
+
+    nnz_max = (nnz_max + 3) / 4 * 4;
+
+    n_parts = _row_offsets_parts.size();
+    n_rows = Y;
+    row_offsets_parts = new uint16_t[n_parts * (Y + 1)];
+    column_indices_parts = new uint8_t[n_parts * nnz_max];
+    values_parts = new float[n_parts * nnz_max];
+
+    for (int i = 0; i < n_parts; i++) {
+      memcpy(row_offsets_parts + i * (Y + 1), &_row_offsets_parts[i][0], _row_offsets_parts[i].size() * sizeof(uint16_t));
+      memcpy(column_indices_parts + i * nnz_max, &_column_indices_parts[i][0], _column_indices_parts[i].size() * sizeof(uint8_t));
+      memcpy(values_parts + i * nnz_max, &_values_parts[i][0], _values_parts[i].size() * sizeof(float));
+    }
+  }
+
 
 template void Matrix_Diff(const CudaMatrix<float>& matrix1,const CudaMatrix<float>& matrix2);
 
