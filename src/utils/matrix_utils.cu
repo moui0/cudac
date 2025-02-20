@@ -1206,6 +1206,7 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
     n_parts = _row_offsets_parts.size();
     n_rows = Y;
     row_offsets_parts = new uint16_t[n_parts * (Y + 1)];
+    memset(row_offsets_parts, 0, n_parts * (Y + 1) * sizeof(uint16_t));
     column_indices_parts = new uint8_t[n_parts * nnz_max];
     values_parts = new float[n_parts * nnz_max];
 

@@ -3,31 +3,27 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <type_traits>
 
 #include "spmm/batch.h"
 
 template <typename IndexScalar, typename ValueScalar, typename IndexVector,
-          typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
-          int NThreads>
+          typename ValueVector, typename ColIdxVector, IndexScalar Y,
+          IndexScalar K, IndexScalar X, int NThreads>
 class Batch {
   static constexpr int NScalarPerVector =
       sizeof(ValueVector) / sizeof(ValueScalar);
   static constexpr int NIterSparseY = Y / NThreads;
-  static constexpr int NVectorOpPerThreadX = X / NThreads / NScalarPerVector;
 
   static constexpr IndexScalar st_size = Y * K;
   static constexpr IndexScalar dt_size = K * X / NThreads;
   static constexpr IndexScalar ot_size = Y * X / NThreads;
 
   static_assert(NThreads == 32);
+  static_assert(sizeof(ValueVector) / sizeof(ValueScalar) ==
+                sizeof(ColIdxVector) / sizeof(uint8_t));
   static_assert(Y >= NThreads && Y % NThreads == 0);
   static_assert(K == NThreads);
   static_assert(X == NThreads * NScalarPerVector);
-
-  static_assert(std::is_same<ValueVector, ValueScalar>() &&
-                std::is_same<IndexVector, IndexScalar>());
-  typedef char ColIdxVector;
 
   __device__ __forceinline__ static void acc(const float4 in, float f,
                                              float4* out) {
@@ -89,7 +85,7 @@ class Batch {
           values_parts + part_idx * nnz_max);
 
 #pragma unroll
-      for (IndexScalar i = 0; i <= Y; i++) {
+      for (IndexScalar i = threadIdx.x; i <= Y; i += NThreads) {
         st_row_offsets[i] = row_offsets_part[i];
       }
 
@@ -127,10 +123,8 @@ class Batch {
         }
         const ValueVector* base = reinterpret_cast<const ValueVector*>(
             dense_matrix + (row_idx + i) * n);
-        ValueVector* _dt = dt + i * NVectorOpPerThreadX;
         if (col_idx + threadIdx.x * NScalarPerVector < n) {
-          *_dt = __ldg(base + threadIdx.x);
-          base++;
+          dt[i] = __ldg(base + threadIdx.x);
         }
       }
     }
@@ -161,14 +155,8 @@ class Batch {
         if (row_idx + i >= m) {
           break;
         }
-        ValueVector* base = matrix + threadIdx.x;
-        ValueVector* _ot = ot + i * NVectorOpPerThreadX;
-#pragma unroll
-        for (IndexScalar j = 0; j < NVectorOpPerThreadX; j++) {
-          if (col_idx + (threadIdx.x + j) * NScalarPerVector < n) {
-            *base = _ot[j];
-            base++;
-          }
+        if (col_idx + threadIdx.x * NScalarPerVector < n) {
+          matrix[threadIdx.x] = ot[i];
         }
         matrix = reinterpret_cast<ValueVector*>(
             reinterpret_cast<ValueScalar*>(matrix) + n);
@@ -202,11 +190,104 @@ class Batch {
 #pragma unroll
       for (IndexScalar i = 0; i < Y; i++) {
         uint16_t start = st_row_offsets[i], end = st_row_offsets[i + 1];
-        for (IndexScalar j = start; j < end; j++) {
-#pragma unroll
-          for (IndexScalar l = 0; l < NVectorOpPerThreadX; l++) {
-            acc(dt[st_columns[j] * NVectorOpPerThreadX + l], st_values[j],
-                ot + i * NVectorOpPerThreadX + l);
+        for (auto j = start; j < end; j++) {
+          switch (st_columns[j]) {
+            case 0:
+              acc(dt[0], st_values[j], ot + i);
+              break;
+            case 1:
+              acc(dt[1], st_values[j], ot + i);
+              break;
+            case 2:
+              acc(dt[2], st_values[j], ot + i);
+              break;
+            case 3:
+              acc(dt[3], st_values[j], ot + i);
+              break;
+            case 4:
+              acc(dt[4], st_values[j], ot + i);
+              break;
+            case 5:
+              acc(dt[5], st_values[j], ot + i);
+              break;
+            case 6:
+              acc(dt[6], st_values[j], ot + i);
+              break;
+            case 7:
+              acc(dt[7], st_values[j], ot + i);
+              break;
+            case 8:
+              acc(dt[8], st_values[j], ot + i);
+              break;
+            case 9:
+              acc(dt[9], st_values[j], ot + i);
+              break;
+            case 10:
+              acc(dt[10], st_values[j], ot + i);
+              break;
+            case 11:
+              acc(dt[11], st_values[j], ot + i);
+              break;
+            case 12:
+              acc(dt[12], st_values[j], ot + i);
+              break;
+            case 13:
+              acc(dt[13], st_values[j], ot + i);
+              break;
+            case 14:
+              acc(dt[14], st_values[j], ot + i);
+              break;
+            case 15:
+              acc(dt[15], st_values[j], ot + i);
+              break;
+            case 16:
+              acc(dt[16], st_values[j], ot + i);
+              break;
+            case 17:
+              acc(dt[17], st_values[j], ot + i);
+              break;
+            case 18:
+              acc(dt[18], st_values[j], ot + i);
+              break;
+            case 19:
+              acc(dt[19], st_values[j], ot + i);
+              break;
+            case 20:
+              acc(dt[20], st_values[j], ot + i);
+              break;
+            case 21:
+              acc(dt[21], st_values[j], ot + i);
+              break;
+            case 22:
+              acc(dt[22], st_values[j], ot + i);
+              break;
+            case 23:
+              acc(dt[23], st_values[j], ot + i);
+              break;
+            case 24:
+              acc(dt[24], st_values[j], ot + i);
+              break;
+            case 25:
+              acc(dt[25], st_values[j], ot + i);
+              break;
+            case 26:
+              acc(dt[26], st_values[j], ot + i);
+              break;
+            case 27:
+              acc(dt[27], st_values[j], ot + i);
+              break;
+            case 28:
+              acc(dt[28], st_values[j], ot + i);
+              break;
+            case 29:
+              acc(dt[29], st_values[j], ot + i);
+              break;
+            case 30:
+              acc(dt[30], st_values[j], ot + i);
+              break;
+            case 31:
+              acc(dt[31], st_values[j], ot + i);
+              break;
           }
         }
       }
@@ -256,8 +337,8 @@ class Batch {
 };
 
 template <typename IndexScalar, typename ValueScalar, typename IndexVector,
-          typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
-          int NThreads>
+          typename ValueVector, typename ColIdxVector, IndexScalar Y,
+          IndexScalar K, IndexScalar X, int NThreads>
 __global__ void __launch_bounds__(NThreads)
     spmm_batch_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
                       IndexScalar n_parts, IndexScalar nnz_max,
@@ -266,15 +347,15 @@ __global__ void __launch_bounds__(NThreads)
                       const ValueScalar* __restrict__ values_parts,
                       const ValueScalar* __restrict__ dense_matrix,
                       ValueScalar* __restrict__ output_matrix) {
-  Batch<IndexScalar, ValueScalar, IndexVector, ValueVector, Y, K, X,
-        NThreads>::spmm(m, k, n, n_parts, nnz_max, row_offsets_parts,
-                        column_indices_parts, values_parts, dense_matrix,
-                        output_matrix);
+  Batch<IndexScalar, ValueScalar, IndexVector, ValueVector, ColIdxVector, Y, K,
+        X, NThreads>::spmm(m, k, n, n_parts, nnz_max, row_offsets_parts,
+                           column_indices_parts, values_parts, dense_matrix,
+                           output_matrix);
 }
 
 template <typename IndexScalar, typename ValueScalar, typename IndexVector,
-          typename ValueVector, IndexScalar Y, IndexScalar K, IndexScalar X,
-          int NThreads>
+          typename ValueVector, typename ColIdxVector, IndexScalar Y,
+          IndexScalar K, IndexScalar X, int NThreads>
 cudaError_t spmm_batch(IndexScalar m, IndexScalar k, IndexScalar n,
                        IndexScalar n_parts, IndexScalar nnz_max,
                        const uint16_t* __restrict__ row_offsets_parts,
@@ -284,8 +365,8 @@ cudaError_t spmm_batch(IndexScalar m, IndexScalar k, IndexScalar n,
                        ValueScalar* __restrict__ output_matrix) {
   dim3 grid_dim(ceil(static_cast<float>(n) / X));
   dim3 block_dim(NThreads);
-  spmm_batch_kernel<IndexScalar, ValueScalar, IndexVector, ValueVector, Y, K, X,
-                    NThreads><<<grid_dim, block_dim>>>(
+  spmm_batch_kernel<IndexScalar, ValueScalar, IndexVector, ValueVector,
+                    ColIdxVector, Y, K, X, NThreads><<<grid_dim, block_dim>>>(
       m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
       values_parts, dense_matrix, output_matrix);
   return cudaGetLastError();
@@ -298,7 +379,7 @@ cudaError_t spmm_batch(int m, int k, int n, int n_parts, int nnz_max,
                        const float* __restrict__ dense_matrix,
                        float* __restrict__ output_matrix) {
   // if (n % 4 == 0) {
-  return spmm_batch<int, float, int, float, 64, 32, 32, 32>(
+  auto err = spmm_batch<int, float, int, float, char, 64, 32, 32, 32>(
       m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
       values_parts, dense_matrix, output_matrix);
   // } else if (n % 2 == 0) {
@@ -310,4 +391,6 @@ cudaError_t spmm_batch(int m, int k, int n, int n_parts, int nnz_max,
   //       m, k, n, row_offsets, column_indices, values, dense_matrix,
   //       output_matrix);
   // }
+  cudaDeviceSynchronize();
+  return err;
 }
