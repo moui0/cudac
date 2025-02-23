@@ -1167,7 +1167,8 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
   std::memcpy(seg_row_indices_residue,row_indices_residue_staging.data(),sizeof(int)*n_segs_residue);
 }
 
-  void SparseMatrix::Partation(int Y, int K) {
+  void SparseMatrix::Partation(int Y, int K, int align) {
+    assert(align > 0);
     std::vector<std::vector<uint16_t>> _row_offsets_parts;
     std::vector<std::vector<uint8_t>> _column_indices_parts;
     std::vector<std::vector<float>> _values_parts;
@@ -1190,6 +1191,10 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
               column_indices_part.push_back(ColumnIndices()[next[i]] % K);
               values_part.push_back(Values()[next[i]]);
               next[i]++;
+            }
+            while (values_part.size() % align) {
+              column_indices_part.push_back(0);
+              values_part.push_back(0);
             }
             row_offsets_part.push_back(values_part.size());
           }

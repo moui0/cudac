@@ -173,7 +173,7 @@ public:
   void RowDivide2Segment_Nopadding(int SegmentLength, int vectorLen,
                                    int KBLOCK);
   
-  void Partation(int Y, int K);
+  void Partation(int Y, int K, int align = 1);
 
   ElementDistribution WeightDistribution() const {
     return weight_distribution_;
