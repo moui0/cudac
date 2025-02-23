@@ -1,5 +1,6 @@
 #include <vector_types.h>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -19,10 +20,8 @@ class Batch {
   static constexpr IndexScalar ot_size = Y * X / NThreads;
 
   static_assert(NThreads == 32);
-  static_assert(sizeof(ValueVector) / sizeof(ValueScalar) ==
-                sizeof(ColIdxVector) / sizeof(uint8_t));
-  static_assert(Y >= NThreads && Y % NThreads == 0);
-  static_assert(K == NThreads);
+  // static_assert(sizeof(ValueVector) / sizeof(ValueScalar) ==
+  //               sizeof(ColIdxVector) / sizeof(uint8_t));
   static_assert(X == NThreads * NScalarPerVector);
 
   __device__ __forceinline__ static void acc(const float4 in, float f,
@@ -46,6 +45,10 @@ class Batch {
 
  public:
   class SparseTile {
+    typedef char4 ColVec;
+    typedef float4 ValVec;
+    static constexpr int N = sizeof(ColVec) / sizeof(uint8_t);
+
     IndexScalar m;
     IndexScalar n_parts_per_line;
     IndexScalar nnz_max;
@@ -53,8 +56,8 @@ class Batch {
     const uint8_t* column_indices_parts;
     const ValueScalar* values_parts;
     uint16_t* st_row_offsets;
-    ColIdxVector* st_column_indices;
-    ValueVector* st_values;
+    ColVec* st_column_indices;
+    ValVec* st_values;
 
    public:
     __device__ __forceinline__ SparseTile(
@@ -70,27 +73,22 @@ class Batch {
           column_indices_parts(column_indices_parts),
           values_parts(values_parts),
           st_row_offsets(st_row_offsets),
-          st_column_indices(
-              reinterpret_cast<ColIdxVector*>(st_columns_indices)),
-          st_values(reinterpret_cast<ValueVector*>(st_values)) {}
+          st_column_indices(reinterpret_cast<ColVec*>(st_columns_indices)),
+          st_values(reinterpret_cast<ValVec*>(st_values)) {}
 
     __device__ __forceinline__ void load(IndexScalar row_idx,
                                          IndexScalar col_idx) {
       IndexScalar part_idx = row_idx / Y * n_parts_per_line + col_idx / K;
       const uint16_t* row_offsets_part = row_offsets_parts + part_idx * (Y + 1);
-      const ColIdxVector* column_indices_part =
-          reinterpret_cast<const ColIdxVector*>(column_indices_parts +
-                                                part_idx * nnz_max);
-      const ValueVector* values_part = reinterpret_cast<const ValueVector*>(
-          values_parts + part_idx * nnz_max);
-
-#pragma unroll
       for (IndexScalar i = threadIdx.x; i <= Y; i += NThreads) {
         st_row_offsets[i] = row_offsets_part[i];
       }
 
-      assert(nnz_max % NScalarPerVector == 0);
-      const IndexScalar NOps = nnz_max / NScalarPerVector;
+      auto column_indices_part = reinterpret_cast<const ColVec*>(
+          column_indices_parts + part_idx * nnz_max);
+      auto values_part =
+          reinterpret_cast<const ValVec*>(values_parts + part_idx * nnz_max);
+      const IndexScalar NOps = nnz_max / N;
       for (IndexScalar j = threadIdx.x; j < NOps; j += NThreads) {
         st_column_indices[j] = column_indices_part[j];
         st_values[j] = values_part[j];
@@ -304,8 +302,8 @@ class Batch {
 
     // sparse tile
     __shared__ uint16_t st_row_offsets[Y + 1];
-    __shared__ uint8_t st_column_indices[st_size];
-    __shared__ ValueScalar st_values[st_size];
+    __shared__ __align__(16) uint8_t st_column_indices[st_size];
+    __shared__ __align__(16) ValueScalar st_values[st_size];
     SparseTile sparse_tile(m, k, nnz_max, row_offsets_parts,
                            column_indices_parts, values_parts, st_row_offsets,
                            st_column_indices, st_values);
@@ -379,7 +377,7 @@ cudaError_t spmm_batch(int m, int k, int n, int n_parts, int nnz_max,
                        const float* __restrict__ dense_matrix,
                        float* __restrict__ output_matrix) {
   // if (n % 4 == 0) {
-  auto err = spmm_batch<int, float, int, float, char, 64, 32, 32, 32>(
+  auto err = spmm_batch<int, float, int4, float4, char, 64, 32, 128, 32>(
       m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
       values_parts, dense_matrix, output_matrix);
   // } else if (n % 2 == 0) {
