@@ -163,13 +163,13 @@ TEST_F(SpMMTest1, ROMASpMM) {
 TEST_F(SpMMTest1, BatchSpMM) {
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
 
-  sparse_matrix.Partation(64, 32);
+  sparse_matrix.Partation(32, 16, 4);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   CUDA_CALL(spmm_batch(
       sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
       dense_matrix_gpu.Columns(), sparse_matrix_gpu.n_parts,
       sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row_offsets_parts,
-      sparse_matrix_gpu.column_indices_parts, sparse_matrix_gpu.values_parts,
+      sparse_matrix_gpu.branch_parts, sparse_matrix_gpu.values_parts,
       dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
 
   COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),

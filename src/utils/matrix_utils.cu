@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <numeric>
+#include <vector>
 
 #include "glog/logging.h"
 #include "utils/basic_utils.h"
@@ -655,11 +656,11 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
   n_rows = sparse_matrix.n_rows;
   nnz_max = sparse_matrix.nnz_max;
   if (n_parts > 0) {
-    CUDA_CALL(cudaMalloc((void **)&row_offsets_parts, n_parts * (n_rows + 1) * sizeof(uint16_t)));
-    CUDA_CALL(cudaMemcpy(row_offsets_parts, sparse_matrix.row_offsets_parts, n_parts * (n_rows + 1) * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    CUDA_CALL(cudaMalloc((void **)&row_offsets_parts, n_parts * n_rows * sizeof(uint16_t)));
+    CUDA_CALL(cudaMemcpy(row_offsets_parts, sparse_matrix.row_offsets_parts, n_parts * n_rows * sizeof(uint16_t), cudaMemcpyHostToDevice));
 
-    CUDA_CALL(cudaMalloc((void **)&column_indices_parts, n_parts * nnz_max * sizeof(uint8_t)));
-    CUDA_CALL(cudaMemcpy(column_indices_parts, sparse_matrix.column_indices_parts, n_parts * nnz_max * sizeof(uint8_t), cudaMemcpyHostToDevice));
+    CUDA_CALL(cudaMalloc((void **)&branch_parts, n_parts * nnz_max * sizeof(uint32_t) / 4));
+    CUDA_CALL(cudaMemcpy(branch_parts, sparse_matrix.branch_parts, n_parts * nnz_max * sizeof(uint32_t) / 4, cudaMemcpyHostToDevice));
 
     CUDA_CALL(cudaMalloc((void **)&values_parts, n_parts * nnz_max * sizeof(float)));
     CUDA_CALL(cudaMemcpy(values_parts, sparse_matrix.values_parts, n_parts * nnz_max * sizeof(float), cudaMemcpyHostToDevice));
@@ -1167,10 +1168,54 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
   std::memcpy(seg_row_indices_residue,row_indices_residue_staging.data(),sizeof(int)*n_segs_residue);
 }
 
+  static std::vector<std::vector<int>> combinations(int m, int n) {
+    std::vector<std::vector<int>> combs;
+
+    std::vector<bool> v(m, 0);
+    fill(v.begin(), v.begin() + n, true);
+    do {
+      std::vector<int> comb;
+      for (int i = 0; i < m; i++) {
+        if (v[i]) {
+          comb.push_back(i);
+        }
+      }
+      combs.push_back(comb);
+    } while (prev_permutation(v.begin(), v.end()));
+    return combs;
+  }
+
+  static std::unordered_map<uint32_t, uint32_t> ncols_to_branch(int n_values, int K) {
+    assert(n_values <= sizeof(uint32_t) * 8);
+    int n_bits = sizeof(uint32_t) * 8 / n_values;
+    assert(K <= (1 << n_bits));
+
+    uint32_t idx = 0;
+    std::unordered_map<uint32_t, uint32_t> ret;
+    for (int n = n_values; n > 0; n--) {
+      for (auto comb : combinations(K, n)) {
+        uint32_t branch = 0;
+        for (auto x : comb) {
+          branch = (branch << n_bits) | x;
+        }
+        for (auto i = comb.size(); i < n_values; i++) {
+          branch <<= n_bits;
+        }
+        assert(!ret.count(branch));
+        ret[branch] = idx++;
+      }
+    }
+    return ret;
+  }
+
   void SparseMatrix::Partation(int Y, int K, int align) {
-    assert(align > 0);
+    assert(align == 1 || align == 2 || align == 4);
+
+    auto col2branch = ncols_to_branch(align, K);
+    int n_bits = sizeof(uint32_t) * 8 / align;
+
     std::vector<std::vector<uint16_t>> _row_offsets_parts;
-    std::vector<std::vector<uint8_t>> _column_indices_parts;
+    std::vector<std::vector<uint32_t>> _branch_parts;
     std::vector<std::vector<float>> _values_parts;
     nnz_max = 0;
     for (int r = 0; r < Rows(); r += Y) {
@@ -1182,7 +1227,7 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
         }
       }
       for (int c = 0; c < Columns(); c += K) {
-        std::vector<uint16_t> row_offsets_part(1);
+        std::vector<uint16_t> row_offsets_part;
         std::vector<uint8_t> column_indices_part;
         std::vector<float> values_part;
         for (int i = 0; i < Y; i++) {
@@ -1201,8 +1246,17 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
         }
         nnz_max = std::max(nnz_max, int(values_part.size()));
         _row_offsets_parts.push_back(row_offsets_part);
-        _column_indices_parts.push_back(column_indices_part);
         _values_parts.push_back(values_part);
+
+        std::vector<uint32_t> branch_part;
+        for (int i = 0; i < column_indices_part.size(); i += align) {
+          uint32_t key = 0;
+          for (int j = 0; j < align; j++) {
+            key = (key << n_bits) | column_indices_part[i + j];
+          }
+          branch_part.push_back(col2branch[key]);
+        }
+        _branch_parts.push_back(branch_part);
       }
     }
 
@@ -1210,14 +1264,15 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
 
     n_parts = _row_offsets_parts.size();
     n_rows = Y;
-    row_offsets_parts = new uint16_t[n_parts * (Y + 1)];
-    memset(row_offsets_parts, 0, n_parts * (Y + 1) * sizeof(uint16_t));
-    column_indices_parts = new uint8_t[n_parts * nnz_max];
+    row_offsets_parts = new uint16_t[n_parts * Y];
+    memset(row_offsets_parts, 0, n_parts * Y * sizeof(uint16_t));
+    branch_parts = new uint32_t[n_parts * nnz_max / 4];
+    memset(branch_parts, 0, n_parts * nnz_max / 4 * sizeof(uint32_t));
     values_parts = new float[n_parts * nnz_max];
 
     for (int i = 0; i < n_parts; i++) {
-      memcpy(row_offsets_parts + i * (Y + 1), &_row_offsets_parts[i][0], _row_offsets_parts[i].size() * sizeof(uint16_t));
-      memcpy(column_indices_parts + i * nnz_max, &_column_indices_parts[i][0], _column_indices_parts[i].size() * sizeof(uint8_t));
+      memcpy(row_offsets_parts + i * Y, &_row_offsets_parts[i][0], _row_offsets_parts[i].size() * sizeof(uint16_t));
+      memcpy(branch_parts + i * nnz_max / 4, &_branch_parts[i][0], _branch_parts[i].size() * sizeof(uint32_t));
       memcpy(values_parts + i * nnz_max, &_values_parts[i][0], _values_parts[i].size() * sizeof(float));
     }
   }

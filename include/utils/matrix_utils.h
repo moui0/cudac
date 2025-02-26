@@ -133,7 +133,7 @@ public:
       delete[] seg_row_indices_residue;
 
     if (row_offsets_parts) delete [] row_offsets_parts;
-    if (column_indices_parts) delete [] column_indices_parts;
+    if (branch_parts) delete [] branch_parts;
     if (values_parts) delete [] values_parts;
   }
 
@@ -194,7 +194,7 @@ public:
   int n_segs_residue = 0;
 
   uint16_t *row_offsets_parts = nullptr;
-  uint8_t *column_indices_parts = nullptr;
+  uint32_t *branch_parts = nullptr;
   float *values_parts = nullptr;
   int n_parts = 0;
   int n_rows = 0;
@@ -333,7 +333,7 @@ public:
   int n_segs_residue;
 
   uint16_t *row_offsets_parts = nullptr;
-  uint8_t *column_indices_parts = nullptr;
+  uint32_t *branch_parts = nullptr;
   float *values_parts = nullptr;
   int n_parts = 0;
   int n_rows = 0;

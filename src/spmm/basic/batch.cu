@@ -1,3 +1,4 @@
+#include <cuda_runtime_api.h>
 #include <vector_types.h>
 #include <cassert>
 #include <cmath>
@@ -5,7 +6,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "branch.h"
 #include "spmm/batch.h"
+#include "utils/basic_utils.h"
 
 template <typename IndexScalar, typename ValueScalar, typename IndexVector,
           typename ValueVector, typename ColIdxVector, IndexScalar Y,
@@ -45,52 +48,52 @@ class Batch {
 
  public:
   class SparseTile {
-    typedef char4 ColVec;
     typedef float4 ValVec;
-    static constexpr int N = sizeof(ColVec) / sizeof(uint8_t);
+    static constexpr int N = sizeof(ValVec) / sizeof(float);
 
     IndexScalar m;
     IndexScalar n_parts_per_line;
     IndexScalar nnz_max;
+    IndexScalar n_cols_per_branch;
     const uint16_t* row_offsets_parts;
-    const uint8_t* column_indices_parts;
+    const uint32_t* branch_parts;
     const ValueScalar* values_parts;
     uint16_t* st_row_offsets;
-    ColVec* st_column_indices;
+    uint32_t* st_branch;
     ValVec* st_values;
 
    public:
     __device__ __forceinline__ SparseTile(
         IndexScalar m, IndexScalar k, IndexScalar nnz_max,
         const uint16_t* __restrict__ row_offsets_parts,
-        const uint8_t* __restrict__ column_indices_parts,
+        const uint32_t* __restrict__ branch_parts,
         const ValueScalar* __restrict__ values_parts, uint16_t* st_row_offsets,
-        uint8_t* st_columns_indices, ValueScalar* st_values)
+        uint32_t* st_branch, ValueScalar* st_values)
         : m(m),
           n_parts_per_line((k + K - 1) / K),
           nnz_max(nnz_max),
+          n_cols_per_branch(4),
           row_offsets_parts(row_offsets_parts),
-          column_indices_parts(column_indices_parts),
+          branch_parts(branch_parts),
           values_parts(values_parts),
           st_row_offsets(st_row_offsets),
-          st_column_indices(reinterpret_cast<ColVec*>(st_columns_indices)),
+          st_branch(reinterpret_cast<uint32_t*>(st_branch)),
           st_values(reinterpret_cast<ValVec*>(st_values)) {}
 
     __device__ __forceinline__ void load(IndexScalar row_idx,
                                          IndexScalar col_idx) {
       IndexScalar part_idx = row_idx / Y * n_parts_per_line + col_idx / K;
-      const uint16_t* row_offsets_part = row_offsets_parts + part_idx * (Y + 1);
-      for (IndexScalar i = threadIdx.x; i <= Y; i += NThreads) {
+      const uint16_t* row_offsets_part = row_offsets_parts + part_idx * Y;
+      for (IndexScalar i = threadIdx.x; i < Y; i += NThreads) {
         st_row_offsets[i] = row_offsets_part[i];
       }
 
-      auto column_indices_part = reinterpret_cast<const ColVec*>(
-          column_indices_parts + part_idx * nnz_max);
+      auto branch_part = branch_parts + part_idx * nnz_max / n_cols_per_branch;
       auto values_part =
           reinterpret_cast<const ValVec*>(values_parts + part_idx * nnz_max);
       const IndexScalar NOps = nnz_max / N;
       for (IndexScalar j = threadIdx.x; j < NOps; j += NThreads) {
-        st_column_indices[j] = column_indices_part[j];
+        st_branch[j] = branch_part[j];
         st_values[j] = values_part[j];
       }
     }
@@ -167,127 +170,41 @@ class Batch {
     }
   };
 
+  __device__ __forceinline__ static void asm_branch(ValueScalar* ot,
+                                                    uint32_t branch,
+                                                    const ValueScalar* st,
+                                                    const ValueScalar* dt) {
+    asm volatile(SPMM_BRANCH(ot, branch, st, dt));
+  }
+
   class Compute {
    public:
     const uint16_t* st_row_offsets;
-    const uint8_t* st_columns;
+    const uint32_t* st_branch;
     const ValueScalar* st_values;
-    const ValueVector* dt;
+    const ValueScalar* dt;
     ValueVector* ot;
     __device__ __forceinline__ Compute(const uint16_t* st_row_offsets,
-                                       const uint8_t* st_columns,
+                                       const uint32_t* st_branch,
                                        const ValueScalar* st_values,
                                        const ValueScalar* dt, ValueScalar* ot)
         : st_row_offsets(st_row_offsets),
-          st_columns(st_columns),
+          st_branch(st_branch),
           st_values(st_values),
-          dt(reinterpret_cast<const ValueVector*>(dt)),
+          dt(dt),
           ot(reinterpret_cast<ValueVector*>(ot)) {}
 
     __device__ __forceinline__ void tile_mac() {
-#pragma unroll
+      uint16_t start = 0, end;
+#pragma unroll Y
       for (IndexScalar i = 0; i < Y; i++) {
-        uint16_t start = st_row_offsets[i], end = st_row_offsets[i + 1];
-        for (auto j = start; j < end; j++) {
-          switch (st_columns[j]) {
-            case 0:
-              acc(dt[0], st_values[j], ot + i);
-              break;
-            case 1:
-              acc(dt[1], st_values[j], ot + i);
-              break;
-            case 2:
-              acc(dt[2], st_values[j], ot + i);
-              break;
-            case 3:
-              acc(dt[3], st_values[j], ot + i);
-              break;
-            case 4:
-              acc(dt[4], st_values[j], ot + i);
-              break;
-            case 5:
-              acc(dt[5], st_values[j], ot + i);
-              break;
-            case 6:
-              acc(dt[6], st_values[j], ot + i);
-              break;
-            case 7:
-              acc(dt[7], st_values[j], ot + i);
-              break;
-            case 8:
-              acc(dt[8], st_values[j], ot + i);
-              break;
-            case 9:
-              acc(dt[9], st_values[j], ot + i);
-              break;
-            case 10:
-              acc(dt[10], st_values[j], ot + i);
-              break;
-            case 11:
-              acc(dt[11], st_values[j], ot + i);
-              break;
-            case 12:
-              acc(dt[12], st_values[j], ot + i);
-              break;
-            case 13:
-              acc(dt[13], st_values[j], ot + i);
-              break;
-            case 14:
-              acc(dt[14], st_values[j], ot + i);
-              break;
-            case 15:
-              acc(dt[15], st_values[j], ot + i);
-              break;
-            case 16:
-              acc(dt[16], st_values[j], ot + i);
-              break;
-            case 17:
-              acc(dt[17], st_values[j], ot + i);
-              break;
-            case 18:
-              acc(dt[18], st_values[j], ot + i);
-              break;
-            case 19:
-              acc(dt[19], st_values[j], ot + i);
-              break;
-            case 20:
-              acc(dt[20], st_values[j], ot + i);
-              break;
-            case 21:
-              acc(dt[21], st_values[j], ot + i);
-              break;
-            case 22:
-              acc(dt[22], st_values[j], ot + i);
-              break;
-            case 23:
-              acc(dt[23], st_values[j], ot + i);
-              break;
-            case 24:
-              acc(dt[24], st_values[j], ot + i);
-              break;
-            case 25:
-              acc(dt[25], st_values[j], ot + i);
-              break;
-            case 26:
-              acc(dt[26], st_values[j], ot + i);
-              break;
-            case 27:
-              acc(dt[27], st_values[j], ot + i);
-              break;
-            case 28:
-              acc(dt[28], st_values[j], ot + i);
-              break;
-            case 29:
-              acc(dt[29], st_values[j], ot + i);
-              break;
-            case 30:
-              acc(dt[30], st_values[j], ot + i);
-              break;
-            case 31:
-              acc(dt[31], st_values[j], ot + i);
-              break;
-          }
+        end = st_row_offsets[i];
+        ValueScalar* _ot = reinterpret_cast<ValueScalar*>(ot + i);
+        for (auto j = start; j < end; j += 4) {
+          const ValueScalar* val = st_values + j;
+          asm_branch(_ot, st_branch[j / 4], val, dt);
         }
+        start = end;
       }
     }
   };
@@ -295,18 +212,17 @@ class Batch {
   static __device__ __forceinline__ void spmm(
       IndexScalar m, IndexScalar k, IndexScalar n, IndexScalar n_parts,
       IndexScalar nnz_max, const uint16_t* __restrict__ row_offsets_parts,
-      const uint8_t* __restrict__ column_indices_parts,
+      const uint32_t* __restrict__ branch_parts,
       const ValueScalar* __restrict__ values_parts,
       const ValueScalar* __restrict__ dense_matrix,
       ValueScalar* __restrict__ output_matrix) {
 
     // sparse tile
-    __shared__ uint16_t st_row_offsets[Y + 1];
-    __shared__ __align__(16) uint8_t st_column_indices[st_size];
+    __shared__ uint16_t st_row_offsets[Y];
+    __shared__ __align__(16) uint32_t st_branch[st_size / 4];
     __shared__ __align__(16) ValueScalar st_values[st_size];
-    SparseTile sparse_tile(m, k, nnz_max, row_offsets_parts,
-                           column_indices_parts, values_parts, st_row_offsets,
-                           st_column_indices, st_values);
+    SparseTile sparse_tile(m, k, nnz_max, row_offsets_parts, branch_parts,
+                           values_parts, st_row_offsets, st_branch, st_values);
 
     // dense tile
     __align__(16) ValueScalar dt[dt_size] = {};
@@ -317,7 +233,7 @@ class Batch {
     OutputTile output_tile(m, n, output_matrix, ot);
 
     // compute
-    Compute compute(st_row_offsets, st_column_indices, st_values, dt, ot);
+    Compute compute(st_row_offsets, st_branch, st_values, dt, ot);
 
     for (IndexScalar sparse_tile_row_idx = 0; sparse_tile_row_idx < m;
          sparse_tile_row_idx += Y) {
@@ -341,13 +257,13 @@ __global__ void __launch_bounds__(NThreads)
     spmm_batch_kernel(IndexScalar m, IndexScalar k, IndexScalar n,
                       IndexScalar n_parts, IndexScalar nnz_max,
                       const uint16_t* __restrict__ row_offsets_parts,
-                      const uint8_t* __restrict__ column_indices_parts,
+                      const uint32_t* __restrict__ branch_parts,
                       const ValueScalar* __restrict__ values_parts,
                       const ValueScalar* __restrict__ dense_matrix,
                       ValueScalar* __restrict__ output_matrix) {
   Batch<IndexScalar, ValueScalar, IndexVector, ValueVector, ColIdxVector, Y, K,
         X, NThreads>::spmm(m, k, n, n_parts, nnz_max, row_offsets_parts,
-                           column_indices_parts, values_parts, dense_matrix,
+                           branch_parts, values_parts, dense_matrix,
                            output_matrix);
 }
 
@@ -357,7 +273,7 @@ template <typename IndexScalar, typename ValueScalar, typename IndexVector,
 cudaError_t spmm_batch(IndexScalar m, IndexScalar k, IndexScalar n,
                        IndexScalar n_parts, IndexScalar nnz_max,
                        const uint16_t* __restrict__ row_offsets_parts,
-                       const uint8_t* __restrict__ column_indices_parts,
+                       const uint32_t* __restrict__ branch_parts,
                        const ValueScalar* __restrict__ values_parts,
                        const ValueScalar* __restrict__ dense_matrix,
                        ValueScalar* __restrict__ output_matrix) {
@@ -365,30 +281,29 @@ cudaError_t spmm_batch(IndexScalar m, IndexScalar k, IndexScalar n,
   dim3 block_dim(NThreads);
   spmm_batch_kernel<IndexScalar, ValueScalar, IndexVector, ValueVector,
                     ColIdxVector, Y, K, X, NThreads><<<grid_dim, block_dim>>>(
-      m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
-      values_parts, dense_matrix, output_matrix);
+      m, k, n, n_parts, nnz_max, row_offsets_parts, branch_parts, values_parts,
+      dense_matrix, output_matrix);
+  CUDA_CALL(cudaDeviceSynchronize());
   return cudaGetLastError();
 }
 
 cudaError_t spmm_batch(int m, int k, int n, int n_parts, int nnz_max,
                        const uint16_t* __restrict__ row_offsets_parts,
-                       const uint8_t* __restrict__ column_indices_parts,
+                       const uint32_t* __restrict__ branch_parts,
                        const float* __restrict__ values_parts,
                        const float* __restrict__ dense_matrix,
                        float* __restrict__ output_matrix) {
   // if (n % 4 == 0) {
-  auto err = spmm_batch<int, float, int4, float4, char, 64, 32, 128, 32>(
-      m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
-      values_parts, dense_matrix, output_matrix);
+  return spmm_batch<int, float, int4, float4, char, 32, 16, 128, 32>(
+      m, k, n, n_parts, nnz_max, row_offsets_parts, branch_parts, values_parts,
+      dense_matrix, output_matrix);
   // } else if (n % 2 == 0) {
-  //   return spmm_batch<int, float, int2, float2, 64, 32, 32, 2, 16>(
-  //       m, k, n, row_offsets, column_indices, values, dense_matrix,
-  //       output_matrix);
+  //   return spmm_batch<int, float, int2, float2, char, 64, 32, 64, 32>(
+  //       m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
+  //       values_parts, dense_matrix, output_matrix);
   // } else {
-  //   return spmm_batch<int, float, int, float, 64, 32, 32, 1, 32>(
-  //       m, k, n, row_offsets, column_indices, values, dense_matrix,
-  //       output_matrix);
+  //   return spmm_batch<int, float, int, float, char, 64, 32, 32, 32>(
+  //       m, k, n, n_parts, nnz_max, row_offsets_parts, column_indices_parts,
+  //       values_parts, dense_matrix, output_matrix);
   // }
-  cudaDeviceSynchronize();
-  return err;
 }

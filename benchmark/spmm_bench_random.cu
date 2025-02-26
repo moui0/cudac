@@ -12,12 +12,12 @@
 #include <cstring>
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
-  std::vector<int> dims = {1024, 2048, 4096};
-  std::vector<float> sparsities = {.05f, .1f, .2f, 0.9f};
+  std::vector<int> dims = {1024};
+  std::vector<float> sparsities = {.2f};
 
   for (const auto& d : dims) {
     for (const auto& s : sparsities) {
-      b->Args({d, d, 2688 * 12, static_cast<int>(d * d * s)});
+      b->Args({d, d, 2688 * 32 * 2, static_cast<int>(d * d * s)});
     }
   }
 }
@@ -219,7 +219,7 @@ static void BM_SpMM_Batch(benchmark::State& state) {
   absl::BitGen generator;
   SPC::SparseMatrix sparse_matrix(m, n, nnz, SPC::RANDOM_UNIFORM, &generator,
                                   SPC::IDENTITY, 0);
-  sparse_matrix.Partation(64, 32);
+  sparse_matrix.Partation(32, 16, 4);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::CudaMatrix<float> dense_matrix_gpu(n, k, &generator);
   SPC::CudaMatrix<float> output_matrix_gpu(m, k, &generator);
@@ -232,7 +232,7 @@ static void BM_SpMM_Batch(benchmark::State& state) {
         sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
         dense_matrix_gpu.Columns(), sparse_matrix_gpu.n_parts,
         sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row_offsets_parts,
-        sparse_matrix_gpu.column_indices_parts, sparse_matrix_gpu.values_parts,
+        sparse_matrix_gpu.branch_parts, sparse_matrix_gpu.values_parts,
         dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
     CUDA_CALL(cudaDeviceSynchronize());
 
