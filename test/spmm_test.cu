@@ -1,5 +1,3 @@
-#include "spmm/basic.h"
-#include "spmm/batch.h"
 #include "spmm/cusparse.h"
 #include "spmm/rode/rode.h"
 #include "spmm/sputnik/sputnik.h"
@@ -50,14 +48,6 @@ typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 #define COMPARE_VECTOR(v1, v2) \
   EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(1e-4), v2));
 
-TEST_F(SpMMTest1, CuSparseSpMM) {
-  spmm_cpu(sparse_matrix, dense_matrix, output_matrix);
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)),
-                 SPC::ToVector(output_matrix));
-}
-
 TEST_F(SpMMTest1, SputnikSpMM) {
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
 
@@ -105,73 +95,4 @@ TEST_F(SpMMTest1, RoDeSpMM) {
 
   CUDA_CALL(cudaStreamDestroy(stream1));
   CUDA_CALL(cudaStreamDestroy(stream2));
-}
-
-TEST_F(SpMMTest1, BasicSpMM01) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  spmm0_1(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-          dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-          sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-          dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-  CUDA_CALL(cudaGetLastError());
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
-
-TEST_F(SpMMTest1, BasicSpMM02) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  spmm0_2(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-          dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-          sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-          dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-  CUDA_CALL(cudaGetLastError());
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
-
-TEST_F(SpMMTest1, Tile2DSpMM) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  spmm_tile(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-            dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-            sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-            dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-  CUDA_CALL(cudaGetLastError());
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
-
-TEST_F(SpMMTest1, ROMASpMM) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  CUDA_CALL(
-      spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-                dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowIndices(),
-                sparse_matrix_gpu.RowOffsets(),
-                sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-                dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
-
-TEST_F(SpMMTest1, BatchSpMM) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  sparse_matrix.Partation(32, 16, 4);
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
-  CUDA_CALL(spmm_batch(
-      sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-      dense_matrix_gpu.Columns(), sparse_matrix_gpu.n_parts,
-      sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row_offsets_parts,
-      sparse_matrix_gpu.branch_parts, sparse_matrix_gpu.values_parts,
-      dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
 }

@@ -8,7 +8,6 @@
 #include <string>
 #include <vector>
 
-#include "spmm/basic.h"
 #include "spmm/cusparse.h"
 #include "spmm/rode/rode.h"
 #include "spmm/sputnik/sputnik.h"
@@ -115,87 +114,6 @@ static void RoDe(benchmark::State& state, const std::string& file_path, int N) {
   cudaStreamDestroy(stream2);
 }
 
-static void Basic(benchmark::State& state, const std::string& file_path,
-                  int N) {
-  absl::BitGen generator;
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(
-      SPC::SparseMatrix(file_path, SPC::SMTX, SPC::IDENTITY, 1));
-  SPC::CudaMatrix<float> dense_matrix_gpu(sparse_matrix_gpu.Columns(), N,
-                                          &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(sparse_matrix_gpu.Rows(), N,
-                                           &generator);
-
-  for (auto _ : state) {
-    GpuTimer timer;
-    timer.start();
-
-    spmm0_1(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-            dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-            sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-            dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-    CUDA_CALL(cudaGetLastError());
-
-    timer.stop();
-    state.SetIterationTime(timer.elapsed_ms() / 1000);
-  }
-  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) *
-                          sparse_matrix_gpu.Nonzeros() * N);
-}
-
-static void Tile2D(benchmark::State& state, const std::string& file_path,
-                   int N) {
-  absl::BitGen generator;
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(
-      SPC::SparseMatrix(file_path, SPC::SMTX, SPC::IDENTITY, 1));
-  SPC::CudaMatrix<float> dense_matrix_gpu(sparse_matrix_gpu.Columns(), N,
-                                          &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(sparse_matrix_gpu.Rows(), N,
-                                           &generator);
-
-  for (auto _ : state) {
-    GpuTimer timer;
-    timer.start();
-
-    spmm_tile(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-              dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowOffsets(),
-              sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-              dense_matrix_gpu.Values(), output_matrix_gpu.Values());
-    CUDA_CALL(cudaGetLastError());
-
-    timer.stop();
-    state.SetIterationTime(timer.elapsed_ms() / 1000);
-  }
-  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) *
-                          sparse_matrix_gpu.Nonzeros() * N);
-}
-
-static void ROMA(benchmark::State& state, const std::string& file_path, int N) {
-  absl::BitGen generator;
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(
-      SPC::SparseMatrix(file_path, SPC::SMTX, SPC::SORTED, 1));
-  SPC::CudaMatrix<float> dense_matrix_gpu(sparse_matrix_gpu.Columns(), N,
-                                          &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(sparse_matrix_gpu.Rows(), N,
-                                           &generator);
-
-  for (auto _ : state) {
-    GpuTimer timer;
-    timer.start();
-
-    CUDA_CALL(
-        spmm_roma(sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-                  dense_matrix_gpu.Columns(), sparse_matrix_gpu.RowIndices(),
-                  sparse_matrix_gpu.RowOffsets(),
-                  sparse_matrix_gpu.ColumnIndices(), sparse_matrix_gpu.Values(),
-                  dense_matrix_gpu.Values(), output_matrix_gpu.Values()));
-
-    timer.stop();
-    state.SetIterationTime(timer.elapsed_ms() / 1000);
-  }
-  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) *
-                          sparse_matrix_gpu.Nonzeros() * N);
-}
-
 int main(int argc, char** argv) {
   if (argc < 4 || !std::filesystem::exists(argv[3])) {
     printf("Usage: %s KERNEL N PATH_TO_DATASET [BENCHMARK_OPTIONS]\n", argv[0]);
@@ -224,17 +142,6 @@ int main(int argc, char** argv) {
   } else if (kernel == "RoDe") {
     for (auto& p : datasets)
       benchmark::RegisterBenchmark("[RoDe] " + p, RoDe, p, N)->UseManualTime();
-  } else if (kernel == "Basic") {
-    for (auto& p : datasets)
-      benchmark::RegisterBenchmark("[Basic] " + p, Basic, p, N)
-          ->UseManualTime();
-  } else if (kernel == "Tile2D") {
-    for (auto& p : datasets)
-      benchmark::RegisterBenchmark("[Tile2D] " + p, Tile2D, p, N)
-          ->UseManualTime();
-  } else if (kernel == "ROMA") {
-    for (auto& p : datasets)
-      benchmark::RegisterBenchmark("[ROMA] " + p, ROMA, p, N)->UseManualTime();
   }
 
   benchmark::Initialize(&argc, argv);
