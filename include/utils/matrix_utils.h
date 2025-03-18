@@ -385,6 +385,9 @@ public:
   template <typename Value> explicit Matrix(const CudaMatrix<Value> &matrix) {
     InitFromCudaMatrix(matrix);
   }
+  explicit Matrix(const SparseMatrix &matrix) {
+    InitFromSparseMatrix(matrix);
+  }
 
   ~Matrix() { delete[] values_; }
 
@@ -409,6 +412,7 @@ protected:
 
   template <typename Value>
   void InitFromCudaMatrix(const CudaMatrix<Value> &matrix);
+  void InitFromSparseMatrix(const SparseMatrix &matrix);
 };
 
 /**

@@ -698,11 +698,59 @@ void Matrix::InitFromCudaMatrix(const CudaMatrix<Value> &matrix) {
   CUDA_CALL(cudaFree(matrix_values_float));
 }
 
+template <>
+void Matrix::InitFromCudaMatrix(const CudaMatrix<__half> &matrix) {
+  rows_ = matrix.Rows();
+  columns_ = matrix.Columns();
+
+  auto n = rows_ * columns_;
+  values_ = new float[n];
+
+  __half *buf = new __half[n];
+  CUDA_CALL(cudaMemcpy(buf, matrix.Values(), n * sizeof(__half), cudaMemcpyDeviceToHost));
+
+  for (auto i = 0; i < n; i++) {
+    values_[i] = __half2float(buf[i]);
+  }
+}
+
+void Matrix::InitFromSparseMatrix(const SparseMatrix &matrix) {
+  rows_ = matrix.Rows();
+  columns_ = matrix.Columns();
+
+  values_ = new float[rows_ * columns_];
+  memset(values_, 0, rows_ * columns_ * sizeof(float));
+
+  for (auto i = 0; i < matrix.Rows(); i++) {
+    auto start = matrix.RowOffsets()[i];
+    auto end = matrix.RowOffsets()[i + 1];
+    for (auto j = start; j < end; j++) {
+      values_[i * columns_ + matrix.ColumnIndices()[j]] = matrix.Values()[j];
+    }
+  }
+}
+
 template <typename Value>
 CudaMatrix<Value>::CudaMatrix(int rows, int columns, absl::BitGen *generator) {
   // Create a dense matrix on the host and copy to gpu.
   Matrix matrix(rows, columns, generator);
   InitFromMatrix(matrix);
+}
+
+template<>
+CudaMatrix<__half>::CudaMatrix(const Matrix &matrix) {
+  rows_ = matrix.Rows();
+  columns_ = matrix.Columns();
+  auto n = rows_ * columns_;
+
+  __half *buf = new __half[n];
+  for (auto i = 0; i < n; i++) {
+    buf[i] = __float2half(matrix.Values()[i]);
+  }
+  
+  CUDA_CALL(cudaMalloc(&values_, sizeof(__half) * n));
+  CUDA_CALL(cudaMemcpy(values_, buf, sizeof(__half) * n, cudaMemcpyHostToDevice));
+  delete [] buf;
 }
 
 template <typename Value>
