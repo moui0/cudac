@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <numeric>
+#include <utility>
 #include <vector>
 
 #include "glog/logging.h"
@@ -730,6 +731,18 @@ void Matrix::InitFromSparseMatrix(const SparseMatrix &matrix) {
   }
 }
 
+void Matrix::Transpose() {
+  auto buf = new float[rows_ * columns_];
+  for (auto i = 0; i < columns_; i++) {
+    for (auto j = 0; j < rows_; j++) {
+      buf[i * rows_ + j] = values_[i + j * columns_];
+    }
+  }
+  memcpy(values_, buf, rows_ * columns_ * sizeof(float));
+  std::swap(rows_, columns_);
+  free(buf);
+}
+
 template <typename Value>
 CudaMatrix<Value>::CudaMatrix(int rows, int columns, absl::BitGen *generator) {
   // Create a dense matrix on the host and copy to gpu.
@@ -1032,6 +1045,76 @@ void SparseMatrix::InitFromSMTX(const std::string &file_path, Swizzle row_swizzl
 
 void SparseMatrix::InitFromNPZ(const std::string &file_path, Swizzle row_swizzle, int pad_rows_to) {
 
+}
+
+SparseMatrix::SparseMatrix(int rows, int columns, float* originals, Swizzle row_swizzle, int pad_rows_to):
+    rows_(rows), columns_(columns), pad_rows_to_(pad_rows_to), row_swizzle_(row_swizzle)
+{
+
+    CHECK_LE(pad_rows_to_, columns) << "Rows cannot be padded to more values than there are columns.";
+
+    // calculate the matrix's non zeros
+    float zeroThreshold = 1e-7;
+    nonzeros_           = 0;
+    for (int64_t i = 0; i < rows; ++i) {
+        for (int64_t j = 0; j < columns; ++j) {
+            int64_t idx = i * columns + j;
+            if (abs(originals[idx]) <= zeroThreshold) {
+                nonzeros_++;
+            }
+        }
+    }
+    // transfer to CSR format
+    std::vector<float> values(nonzeros_);
+    std::vector<int>   row_offsets(rows_ + 1);
+    std::vector<int>   column_indices(nonzeros_);
+    // Create the compressed sparse row indices and offsets.
+    int64_t offset = 0;
+    row_offsets[0] = 0;
+    for (int64_t i = 0; i < rows; ++i) {
+        for (int64_t j = 0; j < columns; ++j) {
+            int64_t idx = i * columns + j;
+            if (abs(originals[idx]) > zeroThreshold) {
+                values[offset]         = originals[idx];
+                column_indices[offset] = j;
+                ++offset;
+            }
+        }
+        row_offsets[i + 1] = offset;
+    }
+
+    // Pad the rows to the desired length.
+    std::vector<int>   row_offsets_staging, column_indices_staging;
+    std::vector<float> values_staging;
+    PadSparseMatrix(row_offsets,
+                    values,
+                    column_indices,
+                    pad_rows_to,
+                    &row_offsets_staging,
+                    &values_staging,
+                    &column_indices_staging);
+
+    // Figure out exactly how much storage we need for the padded matrices,
+    // allocate the storage, and copy the matrices into our storage.
+    num_elements_with_padding_ = row_offsets_staging[rows_];
+
+    values_         = new float[num_elements_with_padding_];
+    column_indices_ = new int[num_elements_with_padding_];
+    row_offsets_    = new int[rows_ + 1];
+
+    // Copy the data into our allocated buffers.
+    std::memcpy(values_, values_staging.data(), num_elements_with_padding_ * sizeof(float));
+    std::memcpy(column_indices_, column_indices_staging.data(), num_elements_with_padding_ * sizeof(int));
+    std::memcpy(row_offsets_, row_offsets_staging.data(), (rows_ + 1) * sizeof(int));
+
+    // Allocate storage for our swizzled row indices and set the values.
+    row_indices_ = new int[rows_];
+    if (row_swizzle_ == IDENTITY) {
+        IdentityRowSwizzle(rows_, row_offsets_, row_indices_);
+    }
+    else {
+        SortedRowSwizzle(rows_, row_offsets_, row_indices_);
+    }
 }
 
 template <typename T>

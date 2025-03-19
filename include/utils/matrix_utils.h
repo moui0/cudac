@@ -1,6 +1,7 @@
 #ifndef MATRIX_UTILS_H_
 #define MATRIX_UTILS_H_
 
+#include <cuda_fp16.h>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -112,6 +113,7 @@ public:
                int pad_rows_to);
   
   SparseMatrix(const std::string &file_path, FileType type, Swizzle row_swizzle,int pad_rows_to);
+  SparseMatrix(int rows, int columns, float* originals, Swizzle row_swizzle = IDENTITY, int pad_rows_to = 4);
 
   ~SparseMatrix() {
     delete[] values_;
@@ -403,6 +405,8 @@ public:
 
   int Columns() const { return columns_; }
 
+  void Transpose();
+
 protected:
   // Matrix value storage.
   float *values_;
@@ -461,6 +465,22 @@ inline std::vector<float> ToVector(const Matrix &matrix) {
   int num = matrix.Rows() * matrix.Columns();
   std::vector<float> out(matrix.Values(), matrix.Values() + num);
   return out;
+}
+
+inline half* float2half(float *a, int n, half* out = nullptr) {
+  half *b = out == nullptr ? new half[n] : out;
+  for (int i = 0; i < n; i++) {
+    b[i] = __float2half(a[i]);
+  }
+  return b;
+}
+
+inline float *half2float(half *a, int n, float *out = nullptr) {
+  float *b = out == nullptr ? new float[n] : out;
+  for (int i = 0; i < n; i++) {
+    b[i] = __half2float(a[i]);
+  }
+  return b;
 }
 
 struct v_struct {

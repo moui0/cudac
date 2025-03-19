@@ -11,12 +11,12 @@
  * limitations under the License.
  ***************************************************************************/
 
-#include <cuda_runtime_api.h>
+#include "spmm/flash_llm/MatMulUtilities.cuh"
 #include "spmm/flash_llm/Reduction_Kernel.cuh"
 #include "spmm/flash_llm/SpMM_Kernel.cuh"
-#include "utils/basic_utils.h"
 #include <fstream>
 #include <iostream>
+#include <string>
 #include <vector>
 
 template<typename TilingConfig, typename SparseKernelConfig>
@@ -117,13 +117,12 @@ cudaError_t SpMM_SplitK_API(cudaStream_t stream,
             break;
     }
     //
-    CUDA_CALL(cudaGetLastError());
-    // cudaError_t Error = cudaGetLastError();
-    // if (Error != cudaSuccess)
-    //     return Error;
+    cudaError_t Error = cudaGetLastError();
+    if (Error != cudaSuccess)
+        return Error;
 
-    // if (Split_K == 1)
-    //     return Error;
+    if (Split_K == 1)
+        return Error;
     dim3 GridDim((M_Global * N_Global) / 256, 1, 1);
     dim3 BlockDim(WARP_SIZE, 1, 1);
     SplitK_Reduction<<<GridDim, BlockDim, 0, stream>>>(C, Reduction_Workspace, M_Global, N_Global, Split_K);
