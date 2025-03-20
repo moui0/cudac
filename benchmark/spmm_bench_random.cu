@@ -168,6 +168,7 @@ static void BM_SpMM_SparTA(benchmark::State& state) {
   absl::BitGen generator;
   SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, &generator,
                                   SPC::IDENTITY, 0);
+  sparse_matrix.Partation_Tensor();
   SPC::Matrix dense_matrix(k, n, &generator);
   SPC::Matrix output_matrix(m, n, &generator);
 

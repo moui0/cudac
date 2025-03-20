@@ -1408,6 +1408,80 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
     }
   }
 
+  void SparseMatrix::Partation_Tensor(int M, int K) {
+    int row_num = this->rows_;
+    int col_num = this->columns_;
+    float* dense = new float[row_num*col_num];
+
+    for(int i=0; i<row_num*col_num; i++) dense[i] = 0;
+
+    for(int i=0; i<row_num; i++){
+      int start = this->row_offsets_[i];
+      int end = this->row_offsets_[i+1];
+      for(int j=start; j<end; j++){
+        dense[i * col_num + column_indices_[j]] = values_[j];
+      }
+    }
+    
+    // assume row & col are divied by M & K
+    int block_row_num = row_num / M;
+    int block_col_num = col_num / K;
+    int block_num = block_row_num * block_col_num;
+
+    float* values = new float[block_num * M * K / 2];
+    uint32_t* meta = new uint32_t[block_num * M * K / 32];
+
+    for(int i=0; i<block_num * M * K / 2; i++) values[i] = 0;
+    for(int i=0; i<block_num * M * K / 32; i++) meta[i] = 0;
+
+    size_t value_idx = 0;
+    for(int i=0; i<block_row_num; i++)
+    {
+      for(int j=0; j<block_col_num; j++)
+      {
+        for(int k = 0; k<M; k++)
+        {
+          for(int m = 0; m<K; m+=4)
+          {
+            int read_addr = (i*M+k)*col_num + (j*K+m);
+            int thread_value_idx = k / 16 * 32 + k % 8 * 4 + m % 16 / 4;
+            int thread_value_offset = m / 16 * 2 + k % 16 / 8;
+
+            int thread_meta_idx = k / 16 * 32 + k % 8 * 4 + m / 16;
+            int thread_meta_offset = k % 16 / 8 * 4 + m % 16 / 4;
+
+            int write_value_addr = (i * block_col_num + j) * (M * K / 2) + thread_value_idx * 8 + thread_value_offset * 2;
+            int write_meta_addr = (i * block_col_num + j) * (M * K / 32) + thread_meta_idx / 2 + thread_meta_idx % 2;
+
+            float inner[2] = {0};
+            uint32_t meta_inner = 0;
+            int inner_idx=0; 
+
+            if(dense[read_addr] != 0 && inner_idx < 2) {
+              meta_inner += 0 << (inner_idx * 2);
+              inner[inner_idx++] = dense[read_addr];
+            } 
+            if(dense[read_addr+1] != 0 && inner_idx < 2) {
+              meta_inner += 1 << (inner_idx * 2);
+              inner[inner_idx++] = dense[read_addr+1];
+            } 
+            if(dense[read_addr+2] != 0 && inner_idx < 2) {
+              meta_inner += 2 << (inner_idx * 2);
+              inner[inner_idx++] = dense[read_addr+2];
+            } 
+            if(dense[read_addr+3] != 0 && inner_idx < 2) {
+              meta_inner += 3 << (inner_idx * 2);
+              inner[inner_idx++] = dense[read_addr+3];
+            } 
+            values[write_value_addr] = inner[0];
+            values[write_value_addr+1] = inner[1];
+            meta[write_meta_addr] += meta_inner << (thread_meta_offset * 4);
+          }
+        }
+      }
+    }
+  }
+
 
 template void Matrix_Diff(const CudaMatrix<float>& matrix1,const CudaMatrix<float>& matrix2);
 

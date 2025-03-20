@@ -21,7 +21,7 @@ CPMAddPackage("gh:google/benchmark@1.9.1")
 # set(CUTLASS_NVCC_ARCHS 90a)
 # CPMAddPackage("gh:NVIDIA/cutlass@3.8.0")
 
-set(CMAKE_CUDA_ARCHITECTURES 90a)
+set(CMAKE_CUDA_ARCHITECTURES 120)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # prevent nvcc --options-file
 set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_INCLUDES OFF)
