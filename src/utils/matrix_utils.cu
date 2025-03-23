@@ -1636,8 +1636,8 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
         int block_csr_cols_addr = (i * block_row_num + j) * csr_len;
         int block_csr_values_addr = (i * block_row_num + j) * csr_len;
         for(int m=0; m < M; m++) csr_rows[block_csr_rows_addr + m] = block_csr_rows[m];
-        for(int m=0; m < M; m++) csr_cols[block_csr_cols_addr + m] = block_csr_cols[m];
-        for(int m=0; m < M; m++) csr_values[block_csr_values_addr + m] = block_csr_values[m];
+        for(int m=0; m < csr_len; m++) csr_cols[block_csr_cols_addr + m] = block_csr_cols[m];
+        for(int m=0; m < csr_len; m++) csr_values[block_csr_values_addr + m] = block_csr_values[m];
 
         // write block sparse
         for(int m = 0; m < M; m++) {
