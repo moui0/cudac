@@ -1408,7 +1408,7 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
     }
   }
 
-  void SparseMatrix::Partation_Tensor(int M, int K) {
+  void SparseMatrix::Partation_Tensor(int block_m, int block_k, int M, int K, int reserve) {
     int row_num = this->rows_;
     int col_num = this->columns_;
     float* dense = new float[row_num*col_num];
@@ -1422,65 +1422,283 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
         dense[i * col_num + column_indices_[j]] = values_[j];
       }
     }
-    
-    // assume row & col are divied by M & K
-    int block_row_num = row_num / M;
-    int block_col_num = col_num / K;
+
+    int block_row_num = row_num / block_m;
+    int block_col_num = col_num / block_k;
     int block_num = block_row_num * block_col_num;
 
-    float* values = new float[block_num * M * K / 2];
-    uint32_t* meta = new uint32_t[block_num * M * K / 32];
+    float* values = new float[block_num * block_m * (block_k / 2)];
+    uint32_t* meta = new uint32_t[block_num * (block_m / 2) * (block_k / 16)];
+    for(int i=0; i < block_num * block_m * (block_k / 2); i++) values[i] = 0;
+    for(int i=0; i < block_num * (block_m / 2) * (block_k / 16); i++) meta[i] = 0;
 
-    for(int i=0; i<block_num * M * K / 2; i++) values[i] = 0;
-    for(int i=0; i<block_num * M * K / 32; i++) meta[i] = 0;
+    int total_used = 0;
+    int total_unused = 0;
+    int count = 0;
 
-    size_t value_idx = 0;
     for(int i=0; i<block_row_num; i++)
     {
       for(int j=0; j<block_col_num; j++)
       {
-        for(int k = 0; k<M; k++)
+        // read block dense
+        float* block_dense = new float[M*block_k];
+        for(int m = 0; m < M; m++)
         {
-          for(int m = 0; m<K; m+=4)
+          for(int n = 0; n<block_k; n++)
           {
-            int read_addr = (i*M+k)*col_num + (j*K+m);
-            int thread_value_idx = k / 16 * 32 + k % 8 * 4 + m % 16 / 4;
-            int thread_value_offset = m / 16 * 2 + k % 16 / 8;
+            int row_idx = i*block_m + m;
+            int col_idx = j*block_k + n;
+            block_dense[m * block_k + n] =  dense[row_idx * col_num + col_idx];
+          }
+        }
+        
+        // sparse tensor
+        float* block_values = new float[M * (block_k / 2)];
+        uint32_t* block_meta = new uint32_t[(M / 2) * (block_k / 16)];
+        for(size_t t=0; t<M*block_k/2; t++) block_values[t] = 0;
+        for(size_t t=0; t<M*block_k/32; t++) block_meta[t] = 0;
 
-            int thread_meta_idx = k / 16 * 32 + k % 8 * 4 + m / 16;
-            int thread_meta_offset = k % 16 / 8 * 4 + m % 16 / 4;
+        // // reserve tensor
+        // int* block_empty_idx = new int[(M / 4) * reserve];
+        // uint16_t* block_reserve_pos = new uint16_t[(M / 4) * reserve];
+        // int* unused = new int[M/4];  // 4
+        // int* used = new int[M/4];
 
-            int write_value_addr = (i * block_col_num + j) * (M * K / 2) + thread_value_idx * 8 + thread_value_offset * 2;
-            int write_meta_addr = (i * block_col_num + j) * (M * K / 32) + thread_meta_idx / 2 + thread_meta_idx % 2;
+        // for(size_t t=0; t<(M / 4) * reserve; t++) block_empty_idx[t] = 0;
+        // for(size_t t=0; t<(M / 4) * reserve; t++) block_reserve_pos[t] = 0;
+        // for(int t=0; t<M/4; i++) unused[t] = 0;
+        // for(int t=0; t<M/4; i++) used[t] = 0;
+        
+        // // unused reserve
+        // for(int k = 0; k < block_k / K; k++)
+        // {
+        //   for(int m = 0; m < M; m++)
+        //   {
+        //     int reserve_idx = m / 4;
+        //     int reserve_addr = reserve_idx * reserve;
 
-            float inner[2] = {0};
-            uint32_t meta_inner = 0;
-            int inner_idx=0; 
+        //     for(int n = 0; n < K; n+=4)
+        //     {
+        //       int read_addr = m * block_k + k * K + n;
+        //       int write_value_addr = (m * block_k + k * K + n) / 2;
+        //       int inner_idx=0; 
 
-            if(dense[read_addr] != 0 && inner_idx < 2) {
-              meta_inner += 0 << (inner_idx * 2);
-              inner[inner_idx++] = dense[read_addr];
-            } 
-            if(dense[read_addr+1] != 0 && inner_idx < 2) {
-              meta_inner += 1 << (inner_idx * 2);
-              inner[inner_idx++] = dense[read_addr+1];
-            } 
-            if(dense[read_addr+2] != 0 && inner_idx < 2) {
-              meta_inner += 2 << (inner_idx * 2);
-              inner[inner_idx++] = dense[read_addr+2];
-            } 
-            if(dense[read_addr+3] != 0 && inner_idx < 2) {
-              meta_inner += 3 << (inner_idx * 2);
-              inner[inner_idx++] = dense[read_addr+3];
-            } 
-            values[write_value_addr] = inner[0];
-            values[write_value_addr+1] = inner[1];
-            meta[write_meta_addr] += meta_inner << (thread_meta_offset * 4);
+        //       if(block_dense[read_addr] != 0) inner_idx++;
+        //       if(block_dense[read_addr+1] != 0) inner_idx++;
+        //       if(block_dense[read_addr+2] != 0) inner_idx++;
+        //       if(block_dense[read_addr+3] != 0) inner_idx++;
+
+        //       if(inner_idx == 0) {
+        //         if(unused[reserve_idx] < reserve){
+        //           block_empty_idx[reserve_addr + unused[reserve_idx]++] = write_value_addr;
+        //           total_unused++;
+        //         }
+        //         if(unused[reserve_idx] < reserve){
+        //           block_empty_idx[reserve_addr + unused[reserve_idx]++] = write_value_addr + 1;
+        //           total_unused++;
+        //         }
+        //       }
+        //       if(inner_idx == 1){
+        //         if(unused[reserve_idx] < reserve){
+        //           block_empty_idx[reserve_addr + unused[reserve_idx]++] = write_value_addr + 1;
+        //           total_unused++;
+        //         }
+        //       }
+        //     }
+        //   }
+        // }
+
+        for(int k = 0; k < block_k / K; k++)
+        {
+          for(int m = 0; m < M; m++)
+          {
+            // int reserve_addr = m / 4 * 4 * reserve;
+            // int reserve_idx = m / 4;
+
+            for(int n = 0; n < K; n+=4)
+            {
+              int read_addr = m * block_k + k * K + n;
+              int write_value_addr = (m * block_k + k * K + n) / 2;
+              int write_meta_addr = (m / 16 * 8 + m % 8) * block_k / 16  + (k * K + n) / 16;
+              int write_meta_offset = ((m % 16) / 8 * 4) + (n / 4) % 4;
+              
+              float inner[2] = {0};
+              uint32_t meta_inner = 0;
+              int inner_idx=0; 
+
+              if(block_dense[read_addr] != 0 && inner_idx < 2) {
+                meta_inner += 0 << (inner_idx * 2);
+                inner[inner_idx++] = block_dense[read_addr];
+              } 
+              if(block_dense[read_addr+1] != 0 && inner_idx < 2) {
+                meta_inner += 1 << (inner_idx * 2);
+                inner[inner_idx++] = block_dense[read_addr+1];
+              } 
+              if(block_dense[read_addr+2] != 0 && inner_idx < 2) {
+                meta_inner += 2 << (inner_idx * 2);
+                inner[inner_idx++] = block_dense[read_addr+2];
+              }
+              // else if(dense[read_addr+2] != 0){
+              //   if(used[reserve_idx]<unused[reserve_idx]){
+                  
+              //     block_values[block_empty_idx[reserve_addr + used[reserve_idx]]] = block_dense[read_addr+2];
+              //     block_reserve_pos[reserve_addr + used[reserve_idx]] = (((block_empty_idx[reserve_addr + used[reserve_idx]]) % 256) << 8) + (write_value_addr % 256);
+              //     used[reserve_idx]++;
+              //     total_used++;
+              //   }
+              //   else count++;
+              // }
+
+              if(block_dense[read_addr+3] != 0 && inner_idx < 2) {
+                meta_inner += 3 << (inner_idx * 2);
+                inner[inner_idx++] = block_dense[read_addr+3];
+              } 
+              // else if(dense[read_addr+3] != 0){
+              //   if(used[reserve_idx]<unused[reserve_idx]){ 
+              //     block_values[block_empty_idx[reserve_addr + used[reserve_idx]]] = block_dense[read_addr+3];
+              //     block_reserve_pos[reserve_addr + used[reserve_idx]] = (((block_empty_idx[reserve_addr + used[reserve_idx]]) % 256) << 8) + ((write_value_addr+1)%256);
+              //     used[reserve_idx]++;
+              //     total_used++;
+              //   }
+              //   else count++;
+              // }
+              if(meta_inner == 0) meta_inner = 0b0100;
+              block_values[write_value_addr] = inner[0];
+              block_values[write_value_addr+1] = inner[1];
+              block_meta[write_meta_addr] += meta_inner << (write_meta_offset * 4);
+            }
+          }
+        }
+        // write block sparse
+        for(int m = 0; m < M; m++)
+        {
+          for(int n = 0; n < block_k/2; n++)
+          {
+            int row_idx = i*block_m + m;
+            int col_idx = j*block_k/2 + n;
+            values[row_idx * col_num / 2 + col_idx] = block_values[m * block_k / 2 + n];
+          }
+        }
+        // write block meta
+        for(int m = 0; m < M/2; m++)
+        {
+          for(int n = 0; n < block_k/16; n++)
+          {
+            int row_idx = i*block_m/2 + m;
+            int col_idx = j*block_k/16 + n;
+            meta[row_idx * col_num / 16 + col_idx] = block_meta[m * block_k / 16 + n];
           }
         }
       }
     }
+
+    // printf("dense total: %d\n", row_num * col_num);
+    // printf("sparse total: %d\n", this->nonzeros_);
+    // printf("count: %d\n", count);
+    // printf("unused: %d\n", total_unused);
+    // printf("used: %d\n", total_used);
   }
+
+  // void SparseMatrix::Partation_Tensor(int M, int K) {
+  //   assert(M==64);
+  //   assert(K==32);
+  //   int row_num = this->rows_;
+  //   int col_num = this->columns_;
+  //   float* dense = new float[row_num*col_num];
+
+  //   for(int i=0; i<row_num*col_num; i++) dense[i] = 0;
+
+  //   for(int i=0; i<row_num; i++){
+  //     int start = this->row_offsets_[i];
+  //     int end = this->row_offsets_[i+1];
+  //     for(int j=start; j<end; j++){
+  //       dense[i * col_num + column_indices_[j]] = values_[j];
+  //     }
+  //   }
+    
+  //   // sparse MMA - value & meta
+  //   // assume row & col are divied by M & K
+  //   int block_row_num = row_num / M;
+  //   int block_col_num = col_num / K;
+  //   int block_num = block_row_num * block_col_num;
+
+  //   float* values = new float[block_num * M * K / 2];
+  //   uint32_t* meta = new uint32_t[block_num * M * K / 32];
+
+  //   for(int i=0; i<block_num * M * K / 2; i++) values[i] = 0;
+  //   for(int i=0; i<block_num * M * K / 32; i++) meta[i] = 0;
+
+  //   size_t value_idx = 0;
+  //   for(int i=0; i<block_row_num; i++)
+  //   {
+  //     for(int j=0; j<block_col_num; j++)
+  //     { 
+  //       for(int k = 0; k<M; k++)
+  //       {
+  //         for(int m = 0; m<K; m+=4)
+  //         {
+  //           int read_addr = (i*M+k)*col_num + (j*K+m);
+  //           int thread_value_idx = k / 16 * 32 + k % 8 * 4 + m % 16 / 4;
+  //           int thread_value_offset = m / 16 * 2 + k % 16 / 8;
+
+  //           int thread_meta_idx = k / 16 * 32 + k % 8 * 4 + m / 16;
+  //           int thread_meta_offset = k % 16 / 8 * 4 + m % 16 / 4;
+
+  //           int write_value_addr = (i * block_col_num + j) * (M * K / 2) + thread_value_idx * 8 + thread_value_offset * 2;
+  //           int write_meta_addr = (i * block_col_num + j) * (M * K / 32) + thread_meta_idx / 2 + thread_meta_idx % 2;
+
+  //           float inner[2] = {0};
+  //           uint32_t meta_inner = 0;
+  //           int inner_idx=0; 
+
+  //           if(dense[read_addr] != 0 && inner_idx < 2) {
+  //             meta_inner += 0 << (inner_idx * 2);
+  //             inner[inner_idx++] = dense[read_addr];
+  //           } 
+  //           else if(dense[read_addr] != 0){
+  //             // cuda_count++;
+  //             inner_idx++;
+  //           }
+  //           if(dense[read_addr+1] != 0 && inner_idx < 2) {
+  //             meta_inner += 1 << (inner_idx * 2);
+  //             inner[inner_idx++] = dense[read_addr+1];
+  //           } 
+  //           else if(dense[read_addr+1] != 0){
+  //             // cuda_count++;
+  //             inner_idx++;
+  //           }
+  //           if(dense[read_addr+2] != 0 && inner_idx < 2) {
+  //             meta_inner += 2 << (inner_idx * 2);
+  //             inner[inner_idx++] = dense[read_addr+2];
+  //           } 
+  //           else if(dense[read_addr+2] != 0){
+  //             // cuda_count1++;
+  //             inner_idx++;
+  //           }
+  //           if(dense[read_addr+3] != 0 && inner_idx < 2) {
+  //             meta_inner += 3 << (inner_idx * 2);
+  //             inner[inner_idx++] = dense[read_addr+3];
+  //           } 
+  //           else if(dense[read_addr+3] != 0){
+  //             // cuda_count2++;
+  //             inner_idx++;
+  //           }
+  //           printf("%d ", inner_idx);
+  //           values[write_value_addr] = inner[0];
+  //           values[write_value_addr+1] = inner[1];
+  //           meta[write_meta_addr] += meta_inner << (thread_meta_offset * 4);
+  //         }
+  //         printf("\n");
+  //       }
+  //       printf("=======\n");
+  //     }
+  //   }
+  //   printf("dense total: %d\n", row_num * col_num);
+  //   printf("sparse total: %d\n", this->nonzeros_);
+  //   // printf("cuda count: %d\n", cuda_count1);
+  //   // printf("cuda count: %d\n", cuda_count2);
+  //   // printf("cuda count: %d\n", cuda_count);
+  // }
 
 
 template void Matrix_Diff(const CudaMatrix<float>& matrix1,const CudaMatrix<float>& matrix2);

@@ -13,12 +13,12 @@
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
   std::vector<int> dims = {1024};
-  std::vector<float> sparsities = {.8f};
+  std::vector<float> sparsities = {.50f};
 
   for (const auto& d : dims) {
     for (const auto& s : sparsities) {
       // b->Args({d, d, d, static_cast<int>(d * d * (1 - s))});
-      b->Args({21504, 7168, 8, static_cast<int>(21504 * 7168 * (1 - s))});
+      b->Args({21504, 7168, 64, static_cast<int>(21504 * 7168 * (1 - s))});
     }
   }
 }
