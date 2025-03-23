@@ -1627,6 +1627,7 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
               block_csr_rows[m]++;
               block_csr_cols[block_non_zero] = n;
               block_csr_values[block_non_zero] = block_dense[idx];
+              block_non_zero++;
             }
           }
         }
