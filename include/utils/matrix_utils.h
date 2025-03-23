@@ -177,8 +177,9 @@ public:
   
   void Partation(int Y, int K, int align = 1);
 
-  void Partation_Tensor(int block_m=64, int block_k=128, int M=64, int K=32, int reserve = 16);
+  void Partation_Tensor(int block_m=64, int block_k=128, int M=64, int K=32, int reserve = 2);
   // void Partation_Tensor(int M=64, int K=32);
+  uint32_t reserve_addr2offset(int addr);
 
   ElementDistribution WeightDistribution() const {
     return weight_distribution_;

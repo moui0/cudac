@@ -13,7 +13,7 @@
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
   std::vector<int> dims = {1024};
-  std::vector<float> sparsities = {.50f};
+  std::vector<float> sparsities = {.5f};
 
   for (const auto& d : dims) {
     for (const auto& s : sparsities) {
