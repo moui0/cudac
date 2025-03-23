@@ -1435,16 +1435,21 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
     int block_col_num = col_num / block_k;
     int block_num = block_row_num * block_col_num;
     int T = 128;
+    int csr_len = block_k * 4;
 
     float* values = new float[block_num * block_m * (block_k / 2)];
     uint32_t* meta = new uint32_t[block_num * (block_m / 2) * (block_k / 16)];
     uint32_t* reserve_pos = new uint32_t[block_num * T * reserve];
+    uint16_t* csr_rows = new uint16_t[block_num * M];
+    uint16_t* csr_cols = new uint16_t[block_num * csr_len];
+    uint16_t* csr_rows = new uint16_t[block_num * csr_len];
     for(int i=0; i < block_num * block_m * (block_k / 2); i++) values[i] = 0;
     for(int i=0; i < block_num * (block_m / 2) * (block_k / 16); i++) meta[i] = 0;
     for(int i=0; i < block_num * T * reserve; i++) reserve_pos[i] = 0;
 
     int total_used = 0;
     int total_unused = 0;
+    int max_block_count = 0;
     int count = 0;
 
     printf("begin\n");
@@ -1480,6 +1485,16 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
         for(size_t t=0; t<T * reserve; t++) block_reserve_pos[t] = 0;
         for(int t=0; t<T; t++) unused[t] = 0;
         for(int t=0; t<T; t++) used[t] = 0;
+
+        // csr 
+        uint16_t* block_csr_rows = new uint16_t[M];
+        uint8_t* block_csr_cols = new uint8_t[csr_len];
+        float* block_csr_values = new float[csr_len];
+        for(size_t t=0; t<M; t++) block_csr_rows[t] = 0;
+        for(size_t t=0; t<csr_len; t++) block_csr_cols[t] = 0;
+        for(size_t t=0; t<csr_len; t++) block_csr_values[t] = 0;
+
+        int block_count = 0;
 
         // unused reserve
         for(int k = 0; k < block_k / K; k++)
@@ -1541,19 +1556,23 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
               if(block_dense[read_addr] != 0 && inner_idx < 2) {
                 meta_inner += 0 << (inner_idx * 2);
                 inner[inner_idx++] = block_dense[read_addr];
+                block_dense[read_addr] = 0;
               } 
               if(block_dense[read_addr+1] != 0 && inner_idx < 2) {
                 meta_inner += 1 << (inner_idx * 2);
                 inner[inner_idx++] = block_dense[read_addr+1];
+                block_dense[read_addr+1] = 0;
               } 
 
               if(block_dense[read_addr+2] != 0 && inner_idx < 2) {
                 meta_inner += 2 << (inner_idx * 2);
                 inner[inner_idx++] = block_dense[read_addr+2];
+                block_dense[read_addr+2] = 0;
               }
               else if(block_dense[read_addr+2] != 0){
                 if(used[reserve_idx] < unused[reserve_idx]){
                   block_values[block_empty_idx[3 * reserve_addr + used[reserve_idx]]] = block_dense[read_addr+2];
+                  block_dense[read_addr+2] = 0;
                   uint32_t write_idx = reserve_addr2offset(block_empty_idx[3 * reserve_addr + used[reserve_idx]]);
                   uint32_t read_idx = reserve_addr2offset(write_value_addr);
                   uint32_t use_offset = (used[reserve_idx] % 3) * 10;
@@ -1561,16 +1580,22 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
                   used[reserve_idx]++;
                   total_used++;
                 }
-                else count++;
+                else
+                {
+                  count++;
+                  block_count++;
+                } 
               }
 
               if(block_dense[read_addr+3] != 0 && inner_idx < 2) {
                 meta_inner += 3 << (inner_idx * 2);
                 inner[inner_idx++] = block_dense[read_addr+3];
+                block_dense[read_addr+3] = 0;
               } 
               else if(block_dense[read_addr+3] != 0){
                 if(used[reserve_idx]<unused[reserve_idx]){
                   block_values[block_empty_idx[3 * reserve_addr + used[reserve_idx]]] = block_dense[read_addr+3];
+                  block_dense[read_addr+3] = 0;
                   uint32_t write_idx = reserve_addr2offset(block_empty_idx[3 * reserve_addr + used[reserve_idx]]);
                   uint32_t read_idx = reserve_addr2offset(write_value_addr+1);
                   uint32_t use_offset = (used[reserve_idx] % 3) * 10;
@@ -1578,7 +1603,11 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
                   used[reserve_idx]++;
                   total_used++;
                 }
-                else count++;
+                else
+                {
+                  count++;
+                  block_count++;
+                } 
               }
               if(meta_inner == 0) meta_inner = 0b0100;
               block_values[write_value_addr] = inner[0];
@@ -1587,31 +1616,47 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
             }
           }
         }
+        // if(max_block_count < block_count) max_block_count = block_count;
+        // printf("block count: %d\n", max_block_count);
+        int block_non_zero = 0;
+        for(int m = 0; m < M; m++) {
+          for(int n = 0; n < block_k; n++) {
+            int idx = m * block_k + n;
+            if(block_dense[idx] != 0)
+            {
+              block_csr_rows[m]++;
+              block_csr_cols[block_non_zero] = n;
+              block_csr_values[block_non_zero] = block_dense[idx];
+            }
+          }
+        }
+
+        int block_csr_rows_addr = (i * block_row_num + j) * M;
+        int block_csr_cols_addr = (i * block_row_num + j) * csr_len;
+        int block_csr_values_addr = (i * block_row_num + j) * csr_len;
+        for(int m=0; m < M; m++) csr_rows[block_csr_rows_addr + m] = block_csr_rows[m];
+        for(int m=0; m < M; m++) csr_rows[block_csr_cols_addr + m] = block_csr_cols[m];
+        for(int m=0; m < M; m++) csr_rows[block_csr_values_addr + m] = block_csr_values[m];
+
         // write block sparse
-        for(int m = 0; m < M; m++)
-        {
-          for(int n = 0; n < block_k/2; n++)
-          {
+        for(int m = 0; m < M; m++) {
+          for(int n = 0; n < block_k/2; n++) {
             int row_idx = i*block_m + m;
             int col_idx = j*block_k/2 + n;
             values[row_idx * col_num / 2 + col_idx] = block_values[m * block_k / 2 + n];
           }
         }
         // write block meta
-        for(int m = 0; m < M/2; m++)
-        {
-          for(int n = 0; n < block_k/16; n++)
-          {
+        for(int m = 0; m < M/2; m++) {
+          for(int n = 0; n < block_k/16; n++) {
             int row_idx = i*block_m/2 + m;
             int col_idx = j*block_k/16 + n;
             meta[row_idx * col_num / 16 + col_idx] = block_meta[m * block_k / 16 + n];
           }
         }
         // write reserve pos
-        for (int m = 0; m < T; m++)
-        {
-          for(int n = 0; n < reserve; n++)
-          {
+        for (int m = 0; m < T; m++) {
+          for(int n = 0; n < reserve; n++) {
             int row_idx = i * T + m;
             int col_idx = j * reserve + n;
             reserve_pos[row_idx * (col_num / block_k * reserve) + col_idx] = block_reserve_pos[m * reserve + n];
