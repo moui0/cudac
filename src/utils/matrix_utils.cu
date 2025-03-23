@@ -1442,7 +1442,7 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
     uint32_t* reserve_pos = new uint32_t[block_num * T * reserve];
     uint16_t* csr_rows = new uint16_t[block_num * M];
     uint16_t* csr_cols = new uint16_t[block_num * csr_len];
-    uint16_t* csr_rows = new uint16_t[block_num * csr_len];
+    uint16_t* csr_values = new uint16_t[block_num * csr_len];
     for(int i=0; i < block_num * block_m * (block_k / 2); i++) values[i] = 0;
     for(int i=0; i < block_num * (block_m / 2) * (block_k / 16); i++) meta[i] = 0;
     for(int i=0; i < block_num * T * reserve; i++) reserve_pos[i] = 0;
@@ -1635,8 +1635,8 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
         int block_csr_cols_addr = (i * block_row_num + j) * csr_len;
         int block_csr_values_addr = (i * block_row_num + j) * csr_len;
         for(int m=0; m < M; m++) csr_rows[block_csr_rows_addr + m] = block_csr_rows[m];
-        for(int m=0; m < M; m++) csr_rows[block_csr_cols_addr + m] = block_csr_cols[m];
-        for(int m=0; m < M; m++) csr_rows[block_csr_values_addr + m] = block_csr_values[m];
+        for(int m=0; m < M; m++) csr_cols[block_csr_cols_addr + m] = block_csr_cols[m];
+        for(int m=0; m < M; m++) csr_values[block_csr_values_addr + m] = block_csr_values[m];
 
         // write block sparse
         for(int m = 0; m < M; m++) {
