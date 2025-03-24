@@ -1,12 +1,13 @@
 #include "spmm/cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
 #include "spmm/rode/rode.h"
-#include "spmm/sparTA.h"
 #include "spmm/sputnik/sputnik.h"
+#include "spmm/wgspmm/wgspmm.h"
 #include "utils/basic_utils.h"
 #include "utils/matrix_utils.h"
 
 #include <cuda_runtime_api.h>
+#include <driver_types.h>
 #include <glog/logging.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -111,13 +112,3 @@ TEST_F(SpMMTest1, FlashLLM) {
                  SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
 }
 
-TEST_F(SpMMTest1, SparTA) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  SparTA sparta(sparse_matrix, dense_matrix, output_matrix);
-  sparta.run();
-  auto output = sparta.result();
-
-  COMPARE_VECTOR(SPC::ToVector(*output),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}

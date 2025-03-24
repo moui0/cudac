@@ -1,7 +1,6 @@
 #include "spmm/cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
 #include "spmm/rode/rode.h"
-#include "spmm/sparTA.h"
 #include "spmm/sputnik/sputnik.h"
 #include "timer.h"
 #include "utils/matrix_utils.h"
@@ -159,37 +158,9 @@ static void BM_SpMM_FlashLLM(benchmark::State& state) {
   ReportFlops(state);
 }
 
-static void BM_SpMM_SparTA(benchmark::State& state) {
-  const int m = state.range(0);
-  const int k = state.range(1);
-  const int n = state.range(2);
-  const int nnz = state.range(3);
-
-  absl::BitGen generator;
-  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, &generator,
-                                  SPC::IDENTITY, 0);
-  sparse_matrix.Partation_Tensor();
-  SPC::Matrix dense_matrix(k, n, &generator);
-  SPC::Matrix output_matrix(m, n, &generator);
-
-  SparTA sparta(sparse_matrix, dense_matrix, output_matrix);
-
-  for (auto _ : state) {
-    GpuTimer timer;
-    timer.start();
-
-    sparta.run();
-
-    timer.stop();
-    state.SetIterationTime(timer.elapsed_ms() / 1000);
-  }
-  ReportFlops(state);
-}
-
 BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_SparTA)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();

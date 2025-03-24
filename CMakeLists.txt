@@ -30,21 +30,13 @@ set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_OBJECTS OFF)
 
 set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xptxas -v")
 
-set(CUSPARSELT_LIBRARY /lib/x86_64-linux-gnu/libcusparseLt.so)
-set(CUSPARSELT_HEADER /usr/include)
-
 add_library(${PROJECT_NAME})
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.cuh")
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
 target_sources(${PROJECT_NAME} PUBLIC ${sources} ${headers})
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CUDA)
-target_link_libraries(${PROJECT_NAME} 
-    PUBLIC absl::random_random glog::glog CUDA::cusparse
-    PUBLIC "${CUSPARSELT_LIBRARY}")# CUTLASS)
-target_include_directories(${PROJECT_NAME} 
-    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
-    PUBLIC "${CUSPARSELT_HEADER}"
-)
+target_link_libraries(${PROJECT_NAME} PUBLIC absl::random_random glog::glog CUDA::cusparse CUTLASS)
+target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 enable_testing()
 add_subdirectory(test)
