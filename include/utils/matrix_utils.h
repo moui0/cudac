@@ -61,7 +61,8 @@ enum ElementDistribution {
   // Divide the weights evenly across the rows and then randomly sample
   // which weights should be sets to zero in each row. All rows have
   // exactly the same number of non-zero weights.
-  PERFECT_UNIFORM = 1
+  PERFECT_UNIFORM = 1,
+  STRUCTURED_2_4 = 2,
 };
 
 enum FileType {
@@ -134,9 +135,8 @@ public:
     if (seg_row_indices_residue)
       delete[] seg_row_indices_residue;
 
-    if (row_offsets_parts) delete [] row_offsets_parts;
-    if (branch_parts) delete [] branch_parts;
-    if (values_parts) delete [] values_parts;
+    if (values) delete [] values;
+    if (meta) delete [] meta;
   }
 
   void InterLD(int BLOCK);
@@ -175,8 +175,6 @@ public:
   void RowDivide2Segment_Nopadding(int SegmentLength, int vectorLen,
                                    int KBLOCK);
   
-  void Partation(int Y, int K, int align = 1);
-
   void Partation_Tensor(int block_m=64, int block_k=128, int M=64, int K=32, int reserve = 2);
   // void Partation_Tensor(int M=64, int K=32);
   uint32_t reserve_addr2offset(int addr);
@@ -199,12 +197,9 @@ public:
   int *seg_row_indices_residue = nullptr;
   int n_segs_residue = 0;
 
-  uint16_t *row_offsets_parts = nullptr;
-  uint32_t *branch_parts = nullptr;
-  float *values_parts = nullptr;
-  int n_parts = 0;
-  int n_rows = 0;
-  int nnz_max = 0;
+  int compressed_len = 0;
+  float *values = nullptr;
+  uint32_t *meta = nullptr;
 
 protected:
   SparseMatrix()
@@ -338,12 +333,9 @@ public:
   int *seg_row_indices_residue = nullptr;
   int n_segs_residue;
 
-  uint16_t *row_offsets_parts = nullptr;
-  uint32_t *branch_parts = nullptr;
-  float *values_parts = nullptr;
-  int n_parts = 0;
-  int n_rows = 0;
-  int nnz_max = 0;
+  int compressed_len = 0;
+  half *values = nullptr;
+  uint32_t *meta = nullptr;
 
 protected:
   CudaSparseMatrix()

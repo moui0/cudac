@@ -19,8 +19,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <numeric>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -328,6 +330,30 @@ void MakeSparseMatrixPerfectUniform(int rows, int columns, int nonzeros_per_row,
   }
 }
 
+template <typename ValueType, typename IndexType>
+void MakeSparseMatrixStructured24(int rows, int columns,
+                                    ValueType *values, IndexType *row_offsets,
+                                    IndexType *column_indices,
+                                    absl::BitGen *generator) {
+  CHECK(columns % 4 == 0);
+  std::mt19937 gen(std::random_device{}());
+  std::vector<int> index = {0, 1, 2, 3};
+  int k = 0;
+  row_offsets[0] = 0;
+  for (int i = 0; i < rows; i++) {
+    for (int j = 0; j < columns; j += 4) {
+      std::shuffle(index.begin(), index.end(), gen);
+      auto j1 = j + min(index[0], index[1]);
+      auto j2 = j + max(index[0], index[1]);
+      values[k] = absl::Uniform<ValueType>(*generator, -1, 1);
+      column_indices[k++] = j1;
+      values[k] = absl::Uniform<ValueType>(*generator, -1, 1);
+      column_indices[k++] = j2;
+    }
+    row_offsets[i + 1] = k;
+  }
+}
+
 void IdentityRowSwizzle(int rows, const int * /* unused */, int *row_indices) {
   std::iota(row_indices, row_indices + rows, 0);
 }
@@ -393,7 +419,7 @@ SparseMatrix::SparseMatrix(int rows, int columns, int nonzeros,
         rows_, columns_, nonzeros_, values_staging.data(),
         row_offsets_staging.data(), column_indices_staging.data(), generator,
         pad_rows_to_);
-  } else {
+  } else if (weight_distribution == PERFECT_UNIFORM) {
     // Verify that the number of nonzeros divides evenly into the
     // number of rows.
     CHECK_EQ(nonzeros_ % rows_, 0) << "The number of nonzeros must divide "
@@ -403,6 +429,11 @@ SparseMatrix::SparseMatrix(int rows, int columns, int nonzeros,
     MakeSparseMatrixPerfectUniform(
         rows_, columns_, nonzeros_ / rows_, values_staging.data(),
         row_offsets_staging.data(), column_indices_staging.data(), generator);
+  } else if (weight_distribution == STRUCTURED_2_4) {
+    CHECK_EQ(2 * nonzeros_, rows_ * columns_);
+    MakeSparseMatrixStructured24(rows_, columns_, values_staging.data(), row_offsets_staging.data(), column_indices_staging.data(), generator);
+  } else {
+    CHECK(0);
   }
 
   // Figure out exactly how much storage we need for the padded matrices,
