@@ -112,3 +112,32 @@ TEST_F(SpMMTest1, FlashLLM) {
                  SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
 }
 
+TEST_F(SpMMTest1, WGSpMM) {
+  int m = 64;
+  int n = 8;
+  int k = 128;
+  SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
+                                  &generator, SPC::IDENTITY, 0);
+  sparse_matrix.Partation_Tensor();
+  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
+  SPC::Matrix dense_matrix(k, n, &generator);
+  SPC::Matrix output_matrix(m, n, &generator);
+  SPC::CudaMatrix<float> dense_matrix_gpu(dense_matrix);
+  SPC::CudaMatrix<float> output_matrix_gpu(output_matrix);
+  SPC::CudaMatrix<float> output_matrix_gpu_ref(output_matrix);
+  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
+
+  dense_matrix.Transpose();
+  auto dense = SPC::float2half(dense_matrix.Values(), n * k);
+  half *dense_gpu, *output_gpu, *output = new half[m * n];
+  CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
+  CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
+  CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k, cudaMemcpyHostToDevice));
+
+  wgspmm(m, n, k, sparse_matrix_gpu.meta, sparse_matrix_gpu.values, dense_gpu, output_gpu);
+
+  CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n, cudaMemcpyDeviceToHost));
+  SPC::half2float(output, m * n, output_matrix.Values());
+  COMPARE_VECTOR(SPC::ToVector(output_matrix),
+                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
+}
