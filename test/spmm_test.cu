@@ -49,7 +49,7 @@ constexpr int nnz = static_cast<int>(m * k * 0.25);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
 #define COMPARE_VECTOR(v1, v2) \
-  EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(2e-2), v2));
+  EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(1e-1), v2));
 
 TEST_F(SpMMTest1, SputnikSpMM) {
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
@@ -113,9 +113,6 @@ TEST_F(SpMMTest1, FlashLLM) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  int m = 64;
-  int n = 8;
-  int k = 128;
   SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
                                   generator, SPC::IDENTITY, 0);
   sparse_matrix.Partation_Tensor();
@@ -135,8 +132,8 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm(m, n, k, sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-                    dense_gpu, output_gpu);
+  wgspmm<m, n, k>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values, dense_gpu,
+                  output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));

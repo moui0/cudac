@@ -3,15 +3,15 @@
 
 #include <cuda_fp16.h>
 #include <cstdint>
+
 struct SM90_64x8x32_F16F16F16 {
   __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
                                uint32_t& d00, uint32_t& d01, bool scale_d,
-                               uint32_t const& sp_meta,
-                               uint32_t const& sp_sel) {
+                               uint32_t const& sp_meta) {
     asm volatile(
         "{\n"
         ".reg .pred p;\n"
-        "setp.ne.b32 p, %6, 0;\n"
+        "setp.ne.b32 p, %5, 0;\n"
         "wgmma.mma_async.sp.sync.aligned.m64n8k32.f16.f16.f16 "
         "{%0, %1},"          // d
         " %2, "              // a-desc
@@ -21,14 +21,12 @@ struct SM90_64x8x32_F16F16F16 {
         " p, 1, 1, 0, 0;\n"  // scale-d
         "}\n"
         : "+r"(d00), "+r"(d01)
-        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(sp_sel)),
-          "r"(int32_t(scale_d)));
+        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(scale_d)));
   }
   __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               half* d, bool scale_d, uint32_t sp_meta,
-                               uint32_t sp_sel) {
+                               half* d, bool scale_d, uint32_t sp_meta) {
     wgmma(desc_a, desc_b, (reinterpret_cast<uint32_t*>(d))[0],
-          (reinterpret_cast<uint32_t*>(d))[1], scale_d, sp_meta, sp_sel);
+          (reinterpret_cast<uint32_t*>(d))[1], scale_d, sp_meta);
   }
 
   static constexpr int M = 64;
