@@ -178,8 +178,6 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
   } else if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_NONE) {
     swizzle_atom_col = origin_atom_col;
   }
-  // printf("%d %d %d %d %d %d %d\n", origin_offset, offset_in_atom, origin_atom_offset,
-  //        origin_atom_row, origin_atom_col, swizzle_atom_row, swizzle_atom_col);
 
   return reinterpret_cast<const T*>(reinterpret_cast<const int4*>(smem) +
                              swizzle_atom_row * NUM_ATOM_PER_UNIT +

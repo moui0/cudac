@@ -33,6 +33,7 @@ __global__ static void wgspmm(
     const __grid_constant__ CUtensorMap tensor_map_d) {
   using WGMMA = typename FP16MMASelector<BLOCK_N>::type;
 
+  const uint32_t warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
   const uint32_t lane_idx = get_lane_id();
 
   if (threadIdx.x == ComputeThreads) {
@@ -112,20 +113,27 @@ __global__ static void wgspmm(
       //     if (j && j % 2 == 0) {
       //       printf("   ");
       //     }
-      //     printf("%x ", load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(smem_meta, i * 32 + j));
+      //     printf("%x ", load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+      //                       smem_meta, i * 32 + j));
       //   }
       //   printf("\n");
       // }
 
       // printf("a: (device)\n");
-      // for (int i = 0; i < m * k / 2; i++) {
+      // for (int i = 0; i < BLOCK_M * BLOCK_K / 2; i++) {
       //   printf("%f ", __half2float(smem_a[i]));
       // }
       // printf("\n");
 
       // printf("b1: (device)\n");
-      // for (int i = 0; i < n * k; i++) {
+      // for (int i = 0; i < BLOCK_N * BLOCK_K / 2; i++) {
       //   printf("%f ", __half2float(smem_b1[i]));
+      // }
+      // printf("\n");
+
+      // printf("b2: (device)\n");
+      // for (int i = 0; i < BLOCK_N * BLOCK_K / 2; i++) {
+      //   printf("%f ", __half2float(smem_b2[i]));
       // }
       // printf("\n");
 
@@ -144,24 +152,34 @@ __global__ static void wgspmm(
       printf("consumer wait over\n");
     }
 
-    auto warp_id = threadIdx.x / 32;
-
 #pragma unroll
     for (int i = 0; i < WGMMA::kNumAccum / 2; i++) {
       warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
     }
     warpgroup_arrive();
+    constexpr int K_ITER = BLOCK_K / WGMMA::K;
+    constexpr int K_HALF = K_ITER / 2;
 #pragma unroll
-    for (int k = 0; k < BLOCK_K / WGMMA::K; k++) {
+    for (int k = 0; k < K_HALF; k++) {
       uint32_t reg_meta =
           threadIdx.x % 4 < 2
               ? load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
                     smem_meta, threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1))
               : 0;
-      // printf("%d %x\n", threadIdx.x, reg_meta);
-      auto desc_a = make_smem_desc(smem_a + k * WGMMA::K, 1);
+      auto desc_a = make_smem_desc(smem_a + k * WGMMA::K / 2, 1);
       auto desc_b1 = make_smem_desc(smem_b1 + k * WGMMA::K, 1);
       WGMMA::wgmma(desc_a, desc_b1, accum, k, reg_meta, 0);
+    }
+#pragma unroll
+    for (int k = K_HALF; k < K_ITER; k++) {
+      uint32_t reg_meta =
+          threadIdx.x % 4 < 2
+              ? load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+                    smem_meta, threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1))
+              : 0;
+      auto desc_a = make_smem_desc(smem_a + k * WGMMA::K / 2, 1);
+      auto desc_b2 = make_smem_desc(smem_b2 + (k - K_HALF) * WGMMA::K, 1);
+      WGMMA::wgmma(desc_a, desc_b2, accum, k, reg_meta, 0);
     }
     warpgroup_commit_batch();
 #pragma unroll
@@ -174,11 +192,41 @@ __global__ static void wgspmm(
       empty_barrier->arrive();
     }
 
-    // TMA store
+    // printf("output %d: %f %f %f %f\n", threadIdx.x, __half2float(accum[0]),
+    //        __half2float(accum[1]), __half2float(accum[2]),
+    //        __half2float(accum[3]));
+
+    // Write back to shared memory using STSM
+    static_assert(WGMMA::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
+#pragma unroll
+    for (auto i = 0; i < WGMMA::kNumAccum / 8; ++i) {
+      SM90_U32x4_STSM_N<half2>::copy(
+          half2(accum[i * 8 + 0], accum[i * 8 + 1]),
+          half2(accum[i * 8 + 2], accum[i * 8 + 3]),
+          half2(accum[i * 8 + 4], accum[i * 8 + 5]),
+          half2(accum[i * 8 + 6], accum[i * 8 + 7]),
+          smem_d + (warp_idx * 16 + lane_idx % 16) * BLOCK_N + i * 16 +
+              8 * (lane_idx / 16));
+    }
+    if constexpr (WGMMA::kNumAccum % 8 != 0) {
+      SM90_U32x2_STSM_N<half2>::copy(
+          half2(accum[WGMMA::kNumAccum / 8 * 8 + 0],
+                accum[WGMMA::kNumAccum / 8 * 8 + 1]),
+          half2(accum[WGMMA::kNumAccum / 8 * 8 + 2],
+                accum[WGMMA::kNumAccum / 8 * 8 + 3]),
+          smem_d + (warp_idx * 16 + lane_idx % 16) * BLOCK_N +
+              WGMMA::kNumAccum / 8 * 16);
+    }
+    cute::tma_store_fence();
+    cutlass::arch::NamedBarrier(ComputeThreads).sync();
+
+    // Use TMA store to write back to global memory
     if (threadIdx.x == 0) {
       cute::SM90_TMA_STORE_2D::copy(&tensor_map_d, smem_d, 0, 0);
-      printf("consumer store over\n");
+      cute::tma_store_arrive();
+      cute::tma_store_wait<0>();
     }
+    __syncwarp();
   }
 }
 
