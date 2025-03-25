@@ -132,11 +132,14 @@ TEST_F(SpMMTest1, WGSpMM) {
   half *dense_gpu, *output_gpu, *output = new half[m * n];
   CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
   CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
-  CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k, cudaMemcpyHostToDevice));
+  CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
+                       cudaMemcpyHostToDevice));
 
-  wgspmm(m, n, k, sparse_matrix_gpu.meta, sparse_matrix_gpu.values, dense_gpu, output_gpu);
+  wgspmm(m, n, k, sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                    dense_gpu, output_gpu);
 
-  CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n, cudaMemcpyDeviceToHost));
+  CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
+                       cudaMemcpyDeviceToHost));
   SPC::half2float(output, m * n, output_matrix.Values());
   COMPARE_VECTOR(SPC::ToVector(output_matrix),
                  SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));

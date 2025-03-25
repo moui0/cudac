@@ -158,11 +158,10 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
                                                int origin_offset) {
   constexpr int SWIZZLE_UNIT_SIZE = 128;
   constexpr int SWIZZLE_ATOM_SIZE = 16;
-  constexpr int NUM_ELEMENTS_PER_UNIT = SWIZZLE_UNIT_SIZE / sizeof(T);
   constexpr int NUM_ELEMENTS_PER_ATOM = SWIZZLE_ATOM_SIZE / sizeof(T);
   constexpr int NUM_ATOM_PER_UNIT = SWIZZLE_UNIT_SIZE / SWIZZLE_ATOM_SIZE;
-  static_assert(16 >= sizeof(T));
-  static_assert(16 % sizeof(T) == 0);
+  static_assert(SWIZZLE_ATOM_SIZE >= sizeof(T));
+  static_assert(SWIZZLE_ATOM_SIZE % sizeof(T) == 0);
 
   int offset_in_atom = origin_offset % NUM_ELEMENTS_PER_ATOM;
   int origin_atom_offset = origin_offset / NUM_ELEMENTS_PER_ATOM;
