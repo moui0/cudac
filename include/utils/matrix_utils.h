@@ -3,10 +3,10 @@
 
 #include <cuda_fp16.h>
 #include <cstdint>
+#include <random>
 #include <string>
 #include <vector>
 
-#include "absl/random/random.h"
 #include "basic_utils.h"
 
 namespace SPC {
@@ -18,14 +18,14 @@ template <typename ValueType, typename IndexType>
 void MakeSparseMatrixRandomUniform(int rows, int columns, int nonzeros,
                                    ValueType *values, IndexType *row_offsets,
                                    IndexType *column_indices,
-                                   absl::BitGen *generator,
+                                   std::mt19937 &generator,
                                    int row_padding = 4);
 
 template <typename ValueType, typename IndexType>
 void MakeSparseMatrixPerfectUniform(int rows, int columns, int nonzeros_per_row,
                                     ValueType *values, IndexType *row_offsets,
                                     IndexType *column_indices,
-                                    absl::BitGen *generator);
+                                    std::mt19937 &generator);
 
 void IdentityRowSwizzle(int rows, const int *row_offsets, int *row_indices);
 
@@ -96,7 +96,7 @@ public:
    * `kBlockItemsK`.
    */
   SparseMatrix(int rows, int columns, int nonzeros,
-               ElementDistribution weight_distribution, absl::BitGen *generator,
+               ElementDistribution weight_distribution, std::mt19937 &generator,
                Swizzle row_swizzle = IDENTITY, int pad_rows_to = 4);
 
   /**
@@ -106,7 +106,7 @@ public:
 
   SparseMatrix(int rows, int columns, int nonzeros,
                const std::vector<int> &row_offsets,
-               const std::vector<int> &column_indices, absl::BitGen *generator,
+               const std::vector<int> &column_indices, std::mt19937 &generator,
                Swizzle row_swizzle = IDENTITY, int pad_rows_to = 4);
 
   // read sparse-matrix from file
@@ -251,7 +251,7 @@ public:
    */
   CudaSparseMatrix(int rows_, int columns_, int nonzeros_,
                    ElementDistribution weight_distribution_,
-                   absl::BitGen *generator, Swizzle row_swizzle = IDENTITY,
+                   std::mt19937 &generator, Swizzle row_swizzle = IDENTITY,
                    int pad_rows_to_ = 4);
 
   /**
@@ -375,7 +375,7 @@ public:
    * @param rows The number of rows in the matrix.
    * @param columns The number of columns in the matrix.
    */
-  Matrix(int rows, int columns, absl::BitGen *generator);
+  Matrix(int rows, int columns, std::mt19937 &generator);
 
   /**
    * @brief Construct a matrix from a CUDA matrix.
@@ -420,7 +420,7 @@ protected:
  */
 template <typename Value> class CudaMatrix {
 public:
-  CudaMatrix(int rows, int columns, absl::BitGen *generator);
+  CudaMatrix(int rows, int columns, std::mt19937 &generator);
 
   /**
    * @brief Construct a dense matrix on gpu from one on the host.

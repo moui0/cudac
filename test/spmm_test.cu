@@ -20,17 +20,17 @@ template <int m, int k, int n, int nnz>
 class SpMMTest : public ::testing::Test {
  protected:
   SpMMTest()
-      : generator(),
-        sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, &generator, SPC::SORTED,
+      : generator(std::random_device{}()),
+        sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator, SPC::SORTED,
                       0),
-        dense_matrix(k, n, &generator),
-        output_matrix(m, n, &generator),
+        dense_matrix(k, n, generator),
+        output_matrix(m, n, generator),
         sparse_matrix_gpu(sparse_matrix),
         dense_matrix_gpu(dense_matrix),
         output_matrix_gpu_ref(output_matrix),
         output_matrix_gpu(output_matrix) {}
 
-  absl::BitGen generator;
+  std::mt19937 generator;
 
   SPC::SparseMatrix sparse_matrix;
   SPC::Matrix dense_matrix;
@@ -117,11 +117,11 @@ TEST_F(SpMMTest1, WGSpMM) {
   int n = 8;
   int k = 128;
   SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
-                                  &generator, SPC::IDENTITY, 0);
+                                  generator, SPC::IDENTITY, 0);
   sparse_matrix.Partation_Tensor();
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
-  SPC::Matrix dense_matrix(k, n, &generator);
-  SPC::Matrix output_matrix(m, n, &generator);
+  SPC::Matrix dense_matrix(k, n, generator);
+  SPC::Matrix output_matrix(m, n, generator);
   SPC::CudaMatrix<float> dense_matrix_gpu(dense_matrix);
   SPC::CudaMatrix<float> output_matrix_gpu(output_matrix);
   SPC::CudaMatrix<float> output_matrix_gpu_ref(output_matrix);

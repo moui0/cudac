@@ -23,6 +23,7 @@
 #include <cstring>
 #include <numeric>
 #include <random>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -101,10 +102,11 @@ __global__ void ConvertKernel(const double *in, float *out_i, int n) {
  */
 template <typename ValueType>
 void MakeDenseMatrix(int rows, int columns, ValueType *matrix,
-                     absl::BitGen *generator) {
+                     std::mt19937 &generator) {
+  std::uniform_real_distribution<float> dist(-1., 1.);
   // Generate random values for the matrix.
   for (int64_t i = 0; i < static_cast<int64_t>(rows) * columns; ++i) {
-    matrix[i] = absl::Uniform<ValueType>(*generator, -1, 1);
+    matrix[i] = dist(generator);
   }
 }
 
@@ -215,7 +217,7 @@ template <typename ValueType, typename IndexType>
 void MakeSparseMatrixRandomUniform(int rows, int columns, int nonzeros,
                                    ValueType *values, IndexType *row_offsets,
                                    IndexType *column_indices,
-                                   absl::BitGen *generator,
+                                   std::mt19937 &generator,
                                    int row_padding) {
   // The number of elements in the dense version of the matrix.
   int64_t num_elements = static_cast<int64_t>(rows) * columns;
@@ -226,10 +228,11 @@ void MakeSparseMatrixRandomUniform(int rows, int columns, int nonzeros,
       << "The sparse matrix must have at least 1 non-zero value.";
   CHECK_GE(row_padding, 0) << "Row padding factor must be greater than zero.";
 
+  std::uniform_real_distribution<float> dist(-1., 1.);
   // Generate random values for the matrix.
   std::vector<ValueType> nonzero_values(nonzeros);
   for (auto &v : nonzero_values) {
-    v = absl::Uniform<ValueType>(*generator, -1, 1);
+    v = dist(generator);
   }
 
   // Create a uniformly distributed random sparsity mask. We randomly
@@ -237,7 +240,7 @@ void MakeSparseMatrixRandomUniform(int rows, int columns, int nonzeros,
   // sparse matrix.
   std::vector<int64_t> indices(num_elements);
   std::iota(indices.begin(), indices.end(), 0);
-  std::shuffle(indices.begin(), indices.end(), *generator);
+  std::shuffle(indices.begin(), indices.end(), generator);
 
   // Create the compressed sparse row indices and offsets.
   int64_t offset = 0;
@@ -297,11 +300,12 @@ template <typename ValueType, typename IndexType>
 void MakeSparseMatrixPerfectUniform(int rows, int columns, int nonzeros_per_row,
                                     ValueType *values, IndexType *row_offsets,
                                     IndexType *column_indices,
-                                    absl::BitGen *generator) {
+                                    std::mt19937 &generator) {
+  std::uniform_real_distribution<float> dist(-1., 1);
   // Generate random values for the matrix.
   int nonzeros = nonzeros_per_row * rows;
   for (int64_t i = 0; i < nonzeros; ++i) {
-    values[i] = absl::Uniform<ValueType>(*generator, -1, 1);
+    values[i] = dist(generator);
   }
 
   // Select indices to make zero.
@@ -309,7 +313,7 @@ void MakeSparseMatrixPerfectUniform(int rows, int columns, int nonzeros_per_row,
   std::vector<int64_t> indices(columns);
   std::iota(indices.begin(), indices.end(), 0);
   for (int64_t i = 0; i < rows; ++i) {
-    std::shuffle(indices.begin(), indices.end(), *generator);
+    std::shuffle(indices.begin(), indices.end(), generator);
     std::vector<int64_t> sorted(nonzeros_per_row, 0);
     for (int64_t j = 0; j < nonzeros_per_row; ++j) {
       sorted[j] = indices[j];
@@ -334,20 +338,20 @@ template <typename ValueType, typename IndexType>
 void MakeSparseMatrixStructured24(int rows, int columns,
                                     ValueType *values, IndexType *row_offsets,
                                     IndexType *column_indices,
-                                    absl::BitGen *generator) {
+                                    std::mt19937 &generator) {
   CHECK(columns % 4 == 0);
-  std::mt19937 gen(std::random_device{}());
+  std::uniform_real_distribution<float> dist(-1., 1);
   std::vector<int> index = {0, 1, 2, 3};
   int k = 0;
   row_offsets[0] = 0;
   for (int i = 0; i < rows; i++) {
     for (int j = 0; j < columns; j += 4) {
-      std::shuffle(index.begin(), index.end(), gen);
+      std::shuffle(index.begin(), index.end(), generator);
       auto j1 = j + min(index[0], index[1]);
       auto j2 = j + max(index[0], index[1]);
-      values[k] = absl::Uniform<ValueType>(*generator, -1, 1);
+      values[k] = dist(generator);
       column_indices[k++] = j1;
-      values[k] = absl::Uniform<ValueType>(*generator, -1, 1);
+      values[k] = dist(generator);
       column_indices[k++] = j2;
     }
     row_offsets[i + 1] = k;
@@ -393,7 +397,7 @@ void LoadBalanceSort(int rows, const int *row_offsets, int *row_indices,int BLOC
 
 SparseMatrix::SparseMatrix(int rows, int columns, int nonzeros,
                            ElementDistribution weight_distribution,
-                           absl::BitGen *generator, Swizzle row_swizzle,
+                           std::mt19937 &generator, Swizzle row_swizzle,
                            int pad_rows_to) {
   // Save the matrix meta-data.
   rows_ = rows;
@@ -492,7 +496,7 @@ SparseMatrix::SparseMatrix(const CudaSparseMatrix<float> &sparse_matrix) {
 SparseMatrix::SparseMatrix(int rows, int columns, int nonzeros,
                            const std::vector<int> &row_offsets,
                            const std::vector<int> &column_indices,
-                           absl::BitGen *generator, Swizzle row_swizzle,
+                           std::mt19937 &generator, Swizzle row_swizzle,
                            int pad_rows_to)
     : rows_(rows),
       columns_(columns),
@@ -503,9 +507,10 @@ SparseMatrix::SparseMatrix(int rows, int columns, int nonzeros,
   CHECK_LE(pad_rows_to_, columns)
       << "Rows cannot be padded to more values than there are columns.";
 
+  std::uniform_real_distribution<float> dist(-1., 1.);
   // Generate random values for the sparse matrix parameters.
   std::vector<float> values(nonzeros_);
-  for (auto &v : values) v = absl::Uniform<float>(*generator, -1, 1);
+  for (auto &v : values) v = dist(generator);
 
   // Pad the rows to the desired length.
   std::vector<int> row_offsets_staging, column_indices_staging;
@@ -572,7 +577,7 @@ void SparseMatrix::InitFromCudaSparseMatrix(
 template <typename Value>
 CudaSparseMatrix<Value>::CudaSparseMatrix(
     int rows, int columns, int nonzeros,
-    ElementDistribution weight_distribution, absl::BitGen *generator,
+    ElementDistribution weight_distribution, std::mt19937 &generator,
     Swizzle row_swizzle, int pad_rows_to) {
   CHECK_EQ(pad_rows_to % TypeUtils<Value>::kElementsPerScalar, 0)
       << "The number of elements in each row must be divisible by "
@@ -695,7 +700,7 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
   }
 }
 
-Matrix::Matrix(int rows, int columns, absl::BitGen *generator) {
+Matrix::Matrix(int rows, int columns, std::mt19937 &generator) {
   rows_ = rows;
   columns_ = columns;
 
@@ -771,7 +776,7 @@ void Matrix::Transpose() {
 }
 
 template <typename Value>
-CudaMatrix<Value>::CudaMatrix(int rows, int columns, absl::BitGen *generator) {
+CudaMatrix<Value>::CudaMatrix(int rows, int columns, std::mt19937 &generator) {
   // Create a dense matrix on the host and copy to gpu.
   Matrix matrix(rows, columns, generator);
   InitFromMatrix(matrix);

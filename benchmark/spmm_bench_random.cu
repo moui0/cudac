@@ -5,10 +5,10 @@
 #include "timer.h"
 #include "utils/matrix_utils.h"
 
-#include <absl/random/random.h>
 #include <benchmark/benchmark.h>
 
 #include <cstring>
+#include <random>
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
   std::vector<int> dims = {1024};
@@ -22,12 +22,13 @@ static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
   }
 }
 
-static void ReportFlops(benchmark::State &state) {
+static void ReportFlops(benchmark::State& state) {
   const int m = state.range(0);
   const int k = state.range(1);
   const int n = state.range(2);
   const int nnz = state.range(3);
-  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) * m * n * k * 2);
+  state.SetBytesProcessed(static_cast<int64_t>(state.iterations()) * m * n * k *
+                          2);
 }
 
 static void BM_SpMM_CuSparse(benchmark::State& state) {
@@ -36,11 +37,11 @@ static void BM_SpMM_CuSparse(benchmark::State& state) {
   const int n = state.range(2);
   const int nnz = state.range(3);
 
-  absl::BitGen generator;
+  std::mt19937 generator(std::random_device{}());
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, k, nnz, SPC::RANDOM_UNIFORM,
-                                                 &generator, SPC::IDENTITY, 0);
-  SPC::CudaMatrix<float> dense_matrix_gpu(k, n, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(m, n, &generator);
+                                                 generator, SPC::IDENTITY, 0);
+  SPC::CudaMatrix<float> dense_matrix_gpu(k, n, generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, n, generator);
   SpMMCuSparse cu(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu);
 
   for (auto _ : state) {
@@ -61,11 +62,11 @@ static void BM_SpMM_Sputnik(benchmark::State& state) {
   const int n = state.range(2);
   const int nnz = state.range(3);
 
-  absl::BitGen generator;
+  std::mt19937 generator(std::random_device{}());
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(m, k, nnz, SPC::RANDOM_UNIFORM,
-                                                 &generator, SPC::SORTED, 0);
-  SPC::CudaMatrix<float> dense_matrix_gpu(k, n, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(m, n, &generator);
+                                                 generator, SPC::SORTED, 0);
+  SPC::CudaMatrix<float> dense_matrix_gpu(k, n, generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, n, generator);
 
   cudaStream_t stream;
   CUDA_CALL(cudaStreamCreate(&stream));
@@ -96,13 +97,13 @@ static void BM_SpMM_RoDe(benchmark::State& state) {
   const int n = state.range(2);
   const int nnz = state.range(3);
 
-  absl::BitGen generator;
-  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, &generator,
+  std::mt19937 generator(std::random_device{}());
+  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator,
                                   SPC::IDENTITY, 0);
   sparse_matrix.RowDivide2Segment(512, 4, 32);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
-  SPC::CudaMatrix<float> dense_matrix_gpu(k, n, &generator);
-  SPC::CudaMatrix<float> output_matrix_gpu(m, n, &generator);
+  SPC::CudaMatrix<float> dense_matrix_gpu(k, n, generator);
+  SPC::CudaMatrix<float> output_matrix_gpu(m, n, generator);
 
   cudaStream_t stream1, stream2;
   CUDA_CALL(cudaStreamCreate(&stream1));
@@ -138,11 +139,11 @@ static void BM_SpMM_FlashLLM(benchmark::State& state) {
   const int n = state.range(2);
   const int nnz = state.range(3);
 
-  absl::BitGen generator;
-  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, &generator,
+  std::mt19937 generator(std::random_device{}());
+  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator,
                                   SPC::IDENTITY, 0);
-  SPC::Matrix dense_matrix(k, n, &generator);
-  SPC::Matrix output_matrix(m, n, &generator);
+  SPC::Matrix dense_matrix(k, n, generator);
+  SPC::Matrix output_matrix(m, n, generator);
 
   FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 5);
 

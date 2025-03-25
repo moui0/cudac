@@ -17,13 +17,13 @@
 
 static void CuSparse(benchmark::State& state, const std::string& file_path,
                      int N) {
-  absl::BitGen generator;
+  std::mt19937 generator(std::random_device{}());
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(
       SPC::SparseMatrix(file_path, SPC::SMTX, SPC::IDENTITY, 1));
   SPC::CudaMatrix<float> dense_matrix_gpu(sparse_matrix_gpu.Columns(), N,
-                                          &generator);
+                                          generator);
   SPC::CudaMatrix<float> output_matrix_gpu(sparse_matrix_gpu.Rows(), N,
-                                           &generator);
+                                           generator);
 
   SpMMCuSparse cu(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu);
 
@@ -42,13 +42,13 @@ static void CuSparse(benchmark::State& state, const std::string& file_path,
 
 static void Sputnik(benchmark::State& state, const std::string& file_path,
                     int N) {
-  absl::BitGen generator;
+  std::mt19937 generator(std::random_device{}());
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(
       SPC::SparseMatrix(file_path, SPC::SMTX, SPC::SORTED, 1));
   SPC::CudaMatrix<float> dense_matrix_gpu(sparse_matrix_gpu.Columns(), N,
-                                          &generator);
+                                          generator);
   SPC::CudaMatrix<float> output_matrix_gpu(sparse_matrix_gpu.Rows(), N,
-                                           &generator);
+                                           generator);
 
   cudaStream_t stream;
   CUDA_CALL(cudaStreamCreate(&stream));
@@ -76,14 +76,14 @@ static void Sputnik(benchmark::State& state, const std::string& file_path,
 }
 
 static void RoDe(benchmark::State& state, const std::string& file_path, int N) {
-  absl::BitGen generator;
+  std::mt19937 generator(std::random_device{}());
   SPC::SparseMatrix sparse_matrix(file_path, SPC::SMTX, SPC::IDENTITY, 1);
   sparse_matrix.RowDivide2Segment(512, 4, 32);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::CudaMatrix<float> dense_matrix_gpu(sparse_matrix_gpu.Columns(), N,
-                                          &generator);
+                                          generator);
   SPC::CudaMatrix<float> output_matrix_gpu(sparse_matrix_gpu.Rows(), N,
-                                           &generator);
+                                           generator);
 
   cudaStream_t stream1, stream2;
   CUDA_CALL(cudaStreamCreate(&stream1));
