@@ -33,7 +33,7 @@ file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
 target_sources(${PROJECT_NAME} PUBLIC ${sources} ${headers})
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CUDA)
-target_link_libraries(${PROJECT_NAME} PUBLIC glog::glog CUDA::cusparse CUTLASS)
+target_link_libraries(${PROJECT_NAME} PUBLIC glog::glog CUDA::cusparse CUTLASS CUDA::cublas)
 target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 enable_testing()

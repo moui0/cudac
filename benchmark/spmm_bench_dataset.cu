@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "spmm/cusparse.h"
+#include "spmm/_cusparse.h"
 #include "spmm/rode/rode.h"
 #include "spmm/sputnik/sputnik.h"
 #include "timer.h"

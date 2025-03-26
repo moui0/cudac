@@ -1,4 +1,5 @@
-#include "spmm/cusparse.h"
+#include "spmm/_cublas.h"
+#include "spmm/_cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
 #include "spmm/rode/rode.h"
 #include "spmm/sputnik/sputnik.h"
@@ -112,6 +113,18 @@ TEST_F(SpMMTest1, FlashLLM) {
                  SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
 }
 
+TEST_F(SpMMTest1, Cublas) {
+  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
+
+  SpMMCuBLAS blas(sparse_matrix, dense_matrix, output_matrix);
+  blas.run();
+  CUDA_CALL(cudaDeviceSynchronize());
+  auto output = blas.result();
+
+  COMPARE_VECTOR(SPC::ToVector(*output),
+                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
+}
+
 TEST_F(SpMMTest1, WGSpMM) {
   SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
                                   generator, SPC::IDENTITY, 0);
@@ -132,7 +145,7 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 2>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+  wgspmm<m, n, k, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
                      dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,

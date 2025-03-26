@@ -1,4 +1,5 @@
-#include "spmm/cusparse.h"
+#include "spmm/_cublas.h"
+#include "spmm/_cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
 #include "spmm/rode/rode.h"
 #include "spmm/sputnik/sputnik.h"
@@ -12,12 +13,12 @@
 #include <random>
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
-  std::vector<int> dims = {1024};
+  std::vector<int> dims = {2 * 4096};
   std::vector<float> sparsities = {.5f};
 
   for (const auto& d : dims) {
     for (const auto& s : sparsities) {
-      b->Args({d, d, d, static_cast<int>(d * d * (1 - s))});
+      b->Args({d, d, 64, static_cast<int>(d * d * (1 - s))});
     }
   }
 }
@@ -159,6 +160,32 @@ static void BM_SpMM_FlashLLM(benchmark::State& state) {
   ReportFlops(state);
 }
 
+static void BM_SpMM_Cublas(benchmark::State& state) {
+  const int m = state.range(0);
+  const int k = state.range(1);
+  const int n = state.range(2);
+  const int nnz = state.range(3);
+
+  std::mt19937 generator(std::random_device{}());
+  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator,
+                                  SPC::IDENTITY, 0);
+  SPC::Matrix dense_matrix(k, n, generator);
+  SPC::Matrix output_matrix(m, n, generator);
+
+  SpMMCuBLAS blas(sparse_matrix, dense_matrix, output_matrix);
+
+  for (auto _ : state) {
+    GpuTimer timer;
+    timer.start();
+
+    blas.run();
+
+    timer.stop();
+    state.SetIterationTime(timer.elapsed_ms() / 1000);
+  }
+  ReportFlops(state);
+}
+
 static void BM_SpMM_WGSpMM(benchmark::State& state) {
   const int m = state.range(0);
   const int k = state.range(1);
@@ -168,12 +195,13 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
   std::mt19937 generator(std::random_device{}());
   SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
                                   generator, SPC::IDENTITY, 0);
+  sparse_matrix.Partation_Tensor();
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::Matrix dense_matrix(k, n, generator);
   SPC::Matrix output_matrix(m, n, generator);
 
   auto dense = SPC::float2half(dense_matrix.Values(), n * k);
-  half *dense_gpu, *output_gpu, *output = new half[m * n];
+  half *dense_gpu, *output_gpu;
   CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
   CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
@@ -183,8 +211,8 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<1024, 1024, 1024, 2>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-                       dense_gpu, output_gpu);
+    wgspmm<4096, 64, 4096, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                              dense_gpu, output_gpu);
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);
@@ -193,13 +221,14 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
 
   CUDA_CALL(cudaFree(dense_gpu));
   CUDA_CALL(cudaFree(output_gpu));
-  free(output);
+  delete[] dense;
 }
 
 BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
+BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_WGSpMM)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();

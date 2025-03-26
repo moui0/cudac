@@ -19,7 +19,7 @@ struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_K = k;
 
   static constexpr uint32_t BLOCK_M = 64;
-  static constexpr uint32_t BLOCK_N = 8;
+  static constexpr uint32_t BLOCK_N = 64;
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
 

@@ -35,11 +35,108 @@ struct SM90_64x8x32_F16F16F16 {
   static constexpr int kNumAccum = M * N / 128;
 };
 
+struct SM90_64x32x32_F16F16F16 {
+  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
+                               uint32_t& d00, uint32_t& d01, uint32_t& d02,
+                               uint32_t& d03, uint32_t& d04, uint32_t& d05,
+                               uint32_t& d06, uint32_t& d07, bool scale_d,
+                               uint32_t const& sp_meta) {
+    asm volatile(
+        "{\n"
+        ".reg .pred p;\n"
+        "setp.ne.b32 p, %11, 0;\n"
+        "wgmma.mma_async.sp.sync.aligned.m64n32k32.f16.f16.f16 "
+        "{%0, %1, %2, %3, %4, %5, %6, %7},"  // d
+        " %8, "                              // a-desc
+        " %9, "                              // b-desc
+        " %10, "                             // sp-meta
+        " 0, "                               // sp-sel
+        " p, 1, 1, 0, 0;\n"                  // scale-d
+        "}\n"
+        : "+r"(d00), "+r"(d01), "+r"(d02), "+r"(d03), "+r"(d04), "+r"(d05),
+          "+r"(d06), "+r"(d07)
+        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(scale_d)));
+  }
+  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
+                               half* d, bool scale_d, uint32_t sp_meta) {
+    wgmma(desc_a, desc_b, (reinterpret_cast<uint32_t*>(d))[0],
+          (reinterpret_cast<uint32_t*>(d))[1],
+          (reinterpret_cast<uint32_t*>(d))[2],
+          (reinterpret_cast<uint32_t*>(d))[3],
+          (reinterpret_cast<uint32_t*>(d))[4],
+          (reinterpret_cast<uint32_t*>(d))[5],
+          (reinterpret_cast<uint32_t*>(d))[6],
+          (reinterpret_cast<uint32_t*>(d))[7], scale_d, sp_meta);
+  }
+
+  static constexpr int M = 64;
+  static constexpr int N = 32;
+  static constexpr int K = 32;
+  static constexpr int kNumAccum = M * N / 128;
+};
+
+struct SM90_64x64x32_F16F16F16 {
+  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
+                               uint32_t& d00, uint32_t& d01, uint32_t& d02,
+                               uint32_t& d03, uint32_t& d04, uint32_t& d05,
+                               uint32_t& d06, uint32_t& d07, uint32_t& d08,
+                               uint32_t& d09, uint32_t& d10, uint32_t& d11,
+                               uint32_t& d12, uint32_t& d13, uint32_t& d14,
+                               uint32_t& d15, bool scale_d,
+                               uint32_t const& sp_meta) {
+    asm volatile(
+        "{\n"
+        ".reg .pred p;\n"
+        "setp.ne.b32 p, %19, 0;\n"
+        "wgmma.mma_async.sp.sync.aligned.m64n64k32.f16.f16.f16 "
+        "{ %0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15 },"             // d
+        " %16, "              // a-desc
+        " %17, "              // b-desc
+        " %18, "             // sp-meta
+        " 0, "               // sp-sel
+        " p, 1, 1, 0, 0;\n"  // scale-d
+        "}\n"
+        : "+r"(d00), "+r"(d01), "+r"(d02), "+r"(d03), "+r"(d04), "+r"(d05),
+          "+r"(d06), "+r"(d07), "+r"(d08), "+r"(d09), "+r"(d10), "+r"(d11),
+          "+r"(d12), "+r"(d13), "+r"(d14), "+r"(d15)
+        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(scale_d)));
+  }
+  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
+                               half* d, bool scale_d, uint32_t sp_meta) {
+    wgmma(desc_a, desc_b, (reinterpret_cast<uint32_t*>(d))[0],
+          (reinterpret_cast<uint32_t*>(d))[1],
+          (reinterpret_cast<uint32_t*>(d))[2],
+          (reinterpret_cast<uint32_t*>(d))[3],
+          (reinterpret_cast<uint32_t*>(d))[4],
+          (reinterpret_cast<uint32_t*>(d))[5],
+          (reinterpret_cast<uint32_t*>(d))[6],
+          (reinterpret_cast<uint32_t*>(d))[7], 
+          (reinterpret_cast<uint32_t*>(d))[8], 
+          (reinterpret_cast<uint32_t*>(d))[9],
+          (reinterpret_cast<uint32_t*>(d))[10],
+          (reinterpret_cast<uint32_t*>(d))[11],
+          (reinterpret_cast<uint32_t*>(d))[12],
+          (reinterpret_cast<uint32_t*>(d))[13],
+          (reinterpret_cast<uint32_t*>(d))[14],
+          (reinterpret_cast<uint32_t*>(d))[15], 
+          scale_d, sp_meta);
+  }
+
+  static constexpr int M = 64;
+  static constexpr int N = 64;
+  static constexpr int K = 32;
+  static constexpr int kNumAccum = M * N / 128;
+};
+
 template <int N>
 struct FP16MMASelector {
   static constexpr auto select_type() {
     if constexpr (N == 8)
       return SM90_64x8x32_F16F16F16();
+    if constexpr (N == 32)
+      return SM90_64x32x32_F16F16F16();
+    if constexpr (N == 64)
+      return SM90_64x64x32_F16F16F16();
   }
 
   using type = decltype(select_type());

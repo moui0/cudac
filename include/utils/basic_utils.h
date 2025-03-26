@@ -13,19 +13,19 @@ typedef __half half;
 typedef __half2 half2;
 
 struct __align__(8) half4 {
-    half2 x, y;
+  half2 x, y;
 };
 
 struct __align__(16) half8 {
-    half2 x, y, z, w;
+  half2 x, y, z, w;
 };
 
 struct __align__(8) short4 {
-    short2 x, y;
+  short2 x, y;
 };
 
 struct __align__(16) short8 {
-    short2 x, y, z, w;
+  short2 x, y, z, w;
 };
 
 template <typename Value>
@@ -134,35 +134,35 @@ struct Value2Index<half8> {
 };
 
 template <typename To, typename From>
-__device__ __forceinline__ void Convert(const From *in, To *out) {
-  *out = *reinterpret_cast<const To *>(in);
+__device__ __forceinline__ void Convert(const From* in, To* out) {
+  *out = *reinterpret_cast<const To*>(in);
 }
 
-__device__ __forceinline__ void Convert(const float *in, half2 *out) {
+__device__ __forceinline__ void Convert(const float* in, half2* out) {
   // Convert two 32-bit floats into 16-bit floats and pack into
   // a single half2.
-  *out = __float22half2_rn(*reinterpret_cast<const float2 *>(in));
+  *out = __float22half2_rn(*reinterpret_cast<const float2*>(in));
 }
 
-__device__ __forceinline__ void Convert(const float *in, half4 *out) {
+__device__ __forceinline__ void Convert(const float* in, half4* out) {
   // Convert four 32-bit floats into 16-bit floats and pack into
   // a single half4.
-  const float2 *in_f2 = reinterpret_cast<const float2 *>(in);
+  const float2* in_f2 = reinterpret_cast<const float2*>(in);
   out->x = __float22half2_rn(in_f2[0]);
   out->y = __float22half2_rn(in_f2[1]);
 }
 
-__device__ __forceinline__ void Convert(const float *in, half8 *out) {
+__device__ __forceinline__ void Convert(const float* in, half8* out) {
   // Convert 8 32-bit floats into 16-bits floats and pack into
   // a single half8
-  const float2 *in_f2 = reinterpret_cast<const float2 *>(in);
+  const float2* in_f2 = reinterpret_cast<const float2*>(in);
   out->x = __float22half2_rn(in_f2[0]);
   out->y = __float22half2_rn(in_f2[1]);
   out->z = __float22half2_rn(in_f2[2]);
   out->w = __float22half2_rn(in_f2[3]);
 }
 
-__device__ __forceinline__ void Convert(const short2 *x, int *out) {
+__device__ __forceinline__ void Convert(const short2* x, int* out) {
   // Extract two 16-bit integers into 2 32-bit integers. Useful for
   // all variants of the kernels with low precision inputs. To
   // support a wide enough range of input matrix sizes, we need to
@@ -171,21 +171,21 @@ __device__ __forceinline__ void Convert(const short2 *x, int *out) {
   out[1] = static_cast<int>(x->y);
 }
 
-__device__ __forceinline__ void Convert(const short4 *x, int *out) {
+__device__ __forceinline__ void Convert(const short4* x, int* out) {
   Convert(&x->x, out);
   Convert(&x->y, out + 2);
 }
 
-__device__ __forceinline__ void Convert(const short2 x, int *out) {
+__device__ __forceinline__ void Convert(const short2 x, int* out) {
   Convert(&x, out);
 }
 
-__device__ __forceinline__ void Convert(short4 x, int *out) {
+__device__ __forceinline__ void Convert(short4 x, int* out) {
   Convert(&x.x, out);
   Convert(&x.y, out + 2);
 }
 
-__device__ __forceinline__ void Convert(const half2 *x, float *out) {
+__device__ __forceinline__ void Convert(const half2* x, float* out) {
   // Extract two 16-bit IEEE floating-point values into two 32-bit
   // IEEE floating-point values. Useful for pseudo-fp16 kernels.
   float2 tmp = __half22float2(*x);
@@ -193,8 +193,8 @@ __device__ __forceinline__ void Convert(const half2 *x, float *out) {
   out[1] = tmp.y;
 }
 
-__device__ __forceinline__ void Convert(const float *in, double *out) {
-  *out = *reinterpret_cast<const double *>(in);
+__device__ __forceinline__ void Convert(const float* in, double* out) {
+  *out = *reinterpret_cast<const double*>(in);
 }
 
 template <class To, class From>
@@ -253,7 +253,7 @@ __device__ __forceinline__ short8 Load(const short8* address) {
   int4 x = __ldg(reinterpret_cast<const int4*>(address));
   return BitCast<short8>(x);
 }
-}
+}  // namespace SPC
 
 #define CUDA_CALL(code)                                     \
   do {                                                      \
@@ -266,6 +266,12 @@ __device__ __forceinline__ short8 Load(const short8* address) {
   do {                                                             \
     cusparseStatus_t status = code;                                \
     CHECK_EQ(status, CUSPARSE_STATUS_SUCCESS) << "CuSparse Error"; \
+  } while (0)
+
+#define CUBLAS_CALL(code)                                      \
+  do {                                                         \
+    cublasStatus_t status = code;                              \
+    CHECK_EQ(status, CUBLAS_STATUS_SUCCESS) << "Cublas Error"; \
   } while (0)
 
 template <typename T>
