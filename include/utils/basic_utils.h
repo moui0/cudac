@@ -268,5 +268,9 @@ __device__ __forceinline__ short8 Load(const short8* address) {
     CHECK_EQ(status, CUSPARSE_STATUS_SUCCESS) << "CuSparse Error"; \
   } while (0)
 
+template <typename T>
+__device__ __host__ constexpr T ceil_div(T a, T b) {
+  return (a + b - 1) / b;
+}
 
 #endif

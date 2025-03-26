@@ -44,7 +44,7 @@ class SpMMTest : public ::testing::Test {
 
 constexpr int m = 1024;
 constexpr int k = 1024;
-constexpr int n = 128;
+constexpr int n = 256;
 constexpr int nnz = static_cast<int>(m * k * 0.25);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
@@ -132,12 +132,16 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values, dense_gpu,
-                  output_gpu);
+  wgspmm<m, n, k, 2>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                     dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));
   SPC::half2float(output, m * n, output_matrix.Values());
   COMPARE_VECTOR(SPC::ToVector(output_matrix),
                  SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
+
+  CUDA_CALL(cudaFree(dense_gpu));
+  CUDA_CALL(cudaFree(output_gpu));
+  free(output);
 }

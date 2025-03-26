@@ -12,7 +12,7 @@
 #include "spmm/wgspmm/tma_utils.h"
 #include "utils/basic_utils.h"
 
-template <uint32_t m, uint32_t n, uint32_t k>
+template <uint32_t m, uint32_t n, uint32_t k, uint32_t multicast>
 struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_M = m;
   static constexpr uint32_t SHAPE_N = n;
@@ -23,12 +23,7 @@ struct WGSpMMConfig {
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
 
-  static_assert(SHAPE_M >= BLOCK_M && SHAPE_M % BLOCK_M == 0);
-  static_assert(SHAPE_N >= BLOCK_N && SHAPE_N % BLOCK_N == 0);
-  static_assert(SHAPE_K >= BLOCK_K && SHAPE_K % BLOCK_K == 0);
-
-  static constexpr uint32_t kNumTMAThreads = 128;
-  static constexpr uint32_t kNumComputeThreads = 128;
+  static constexpr uint32_t kNumTMAMulticast = multicast;
   static constexpr uint32_t kNumIterations = SHAPE_K / BLOCK_K;
   static constexpr uint32_t kNumAccum = BLOCK_M * BLOCK_N / 128;
 
@@ -42,6 +37,17 @@ struct WGSpMMConfig {
   static constexpr uint32_t SMEM_SIZE = SMEM_META_SIZE + SMEM_A_SIZE +
                                         SMEM_B_SIZE + SMEM_D_SIZE +
                                         2 * sizeof(uint64_t);
+
+  static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);
+  static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);
+  static constexpr uint32_t kNumTMAThreads = 128;
+  static constexpr uint32_t kNumComputeThreads = 128;
+
+  static_assert(SHAPE_M >= BLOCK_M && SHAPE_M % BLOCK_M == 0);
+  static_assert(SHAPE_N >= BLOCK_N && SHAPE_N % BLOCK_N == 0);
+  static_assert(SHAPE_K >= BLOCK_K && SHAPE_K % BLOCK_K == 0);
+  static_assert(SHAPE_M % (BLOCK_M * kNumTMAMulticast) == 0 &&
+                GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
 };
 
 template <typename Config>
@@ -86,13 +92,17 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   auto full_barrier = barrier;
   auto empty_barrier = barrier + 1;
 
+  static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
   // Initialize barriers
   if (threadIdx.x == Config::kNumComputeThreads) {
     full_barrier->init(1);
-    empty_barrier->init(Config::kNumComputeThreads / 32);
+    empty_barrier->init(Config::kNumTMAMulticast * Config::kNumComputeThreads /
+                        32);
     cutlass::arch::fence_view_async_shared();
+    (Config::kNumTMAMulticast > 1) ? cutlass::arch::fence_barrier_init()
+                                   : void();
   }
-  __syncthreads();
+  (Config::kNumTMAMulticast > 1) ? cute::cluster_sync() : __syncthreads();
 
   if (threadIdx.x >= Config::kNumComputeThreads) {
     // TMA warpgroup
@@ -101,33 +111,41 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
       for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
         empty_barrier->wait((k_iter + 1) & 1);
 
-        constexpr auto cache_hint =
-            static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL);
-        cute::SM90_TMA_LOAD_2D::copy(
-            &tensor_map_meta, reinterpret_cast<uint64_t*>(full_barrier),
-            cache_hint, smem_meta, k_iter * Config::BLOCK_K / 16,
-            blockIdx.x * Config::BLOCK_M / 2);
-        cute::SM90_TMA_LOAD_2D::copy(
-            &tensor_map_a, reinterpret_cast<uint64_t*>(full_barrier),
-            cache_hint, smem_a, k_iter * Config::BLOCK_K_HALF,
-            blockIdx.x * Config::BLOCK_M);
-        cute::SM90_TMA_LOAD_2D::copy(
-            &tensor_map_b, reinterpret_cast<uint64_t*>(full_barrier),
-            cache_hint, smem_b1, k_iter * Config::BLOCK_K,
-            blockIdx.y * Config::BLOCK_N);
-        cute::SM90_TMA_LOAD_2D::copy(
-            &tensor_map_b, reinterpret_cast<uint64_t*>(full_barrier),
-            cache_hint, smem_b2,
+        tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(full_barrier),
+                 smem_meta, k_iter * Config::BLOCK_K / 16,
+                 blockIdx.x * Config::BLOCK_M / 2);
+        tma_copy(&tensor_map_a, reinterpret_cast<uint64_t*>(full_barrier),
+                 smem_a, k_iter * Config::BLOCK_K_HALF,
+                 blockIdx.x * Config::BLOCK_M);
+        tma_copy<Config::kNumTMAMulticast>(
+            &tensor_map_b, reinterpret_cast<uint64_t*>(full_barrier), smem_b1,
+            k_iter * Config::BLOCK_K, blockIdx.y * Config::BLOCK_N);
+        tma_copy<Config::kNumTMAMulticast>(
+            &tensor_map_b, reinterpret_cast<uint64_t*>(full_barrier), smem_b2,
             k_iter * Config::BLOCK_K + Config::BLOCK_K_HALF,
             blockIdx.y * Config::BLOCK_N);
 
         full_barrier->arrive_and_expect_tx(
             Config::SMEM_META_SIZE + Config::SMEM_A_SIZE + Config::SMEM_B_SIZE);
       }
+      // To safely deconstruct distributed shared barriers, we need another round of empty waits
+      if constexpr (Config::kNumTMAMulticast > 1) {
+        empty_barrier->wait(1);
+      }
     }
   } else {
     // Compute warpgroup
     half accum[WGMMA::kNumAccum] = {};
+
+    // Empty barrier arrival
+    auto empty_barrier_arrive = [&]() {
+      if constexpr (Config::kNumTMAMulticast == 1) {
+        lane_idx == 0 ? empty_barrier->arrive() : void();
+      } else {
+        lane_idx < Config::kNumTMAMulticast ? empty_barrier->arrive(lane_idx)
+                                            : void();
+      }
+    };
 
 #pragma unroll
     for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
@@ -173,9 +191,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
       }
       warpgroup_wait<0>();
 
-      if (lane_idx == 0) {
-        empty_barrier->arrive();
-      }
+      empty_barrier_arrive();
     }
 
     // Write back to shared memory using STSM
@@ -214,10 +230,10 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   }
 }
 
-template <uint32_t m, uint32_t n, uint32_t k>
+template <uint32_t m, uint32_t n, uint32_t k, uint32_t kNumTMAMulticast>
 __host__ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
                      half* output_gpu) {
-  using Config = WGSpMMConfig<m, n, k>;
+  using Config = WGSpMMConfig<m, n, k, kNumTMAMulticast>;
 
   // tensor map
   auto tma_meta_desc = make_2d_tma_desc(
@@ -233,14 +249,31 @@ __host__ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
       output_gpu, Layout::RowMajor, m, n, Config::BLOCK_M, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
 
-  dim3 grid_dim(cutlass::ceil_div(m, Config::BLOCK_M),
-                cutlass::ceil_div(n, Config::BLOCK_N));
+  dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);
   dim3 block_dim(Config::kNumTMAThreads + Config::kNumComputeThreads);
 
-  wgspmm<Config><<<grid_dim, block_dim, Config::SMEM_SIZE>>>(
-      tma_meta_desc, tma_a_desc, tma_b_desc, tma_d_desc);
+  auto kernel = wgspmm<Config>;
+  CUDA_CALL(cudaFuncSetAttribute(
+      kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, Config::SMEM_SIZE));
 
-  CUDA_CALL(cudaGetLastError());
+  // Cluster launch
+  cudaLaunchConfig_t config;
+  config.gridDim = grid_dim;
+  config.blockDim = block_dim;
+  config.dynamicSmemBytes = Config::SMEM_SIZE;
+  config.stream = nullptr;
+
+  // Clusters for TMA multicast
+  // NOTES: `>= 4` cluster size will cause performance degradation
+  cudaLaunchAttribute attr;
+  attr.id = cudaLaunchAttributeClusterDimension;
+  attr.val.clusterDim = {kNumTMAMulticast, 1, 1};
+  config.attrs = &attr;
+  config.numAttrs = 1;
+
+  // Launch
+  CUDA_CALL(cudaLaunchKernelEx(&config, kernel, tma_meta_desc, tma_a_desc,
+                               tma_b_desc, tma_d_desc););
   CUDA_CALL(cudaDeviceSynchronize());
 }
 
