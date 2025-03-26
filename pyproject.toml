@@ -1,20 +1,13 @@
-[tool.poetry]
+[project]
 name = "cudac"
 version = "0.1.0"
-description = ""
-authors = ["moui0 <haoyuw82@gmail.com>"]
+description = "Add your description here"
 readme = "README.md"
-package-mode = false
-
-[tool.poetry.dependencies]
-python = "^3.10"
-scipy = "^1.14.1"
-matplotlib = "^3.9.3"
-rich = "^13.9.4"
-typer = "^0.15.0"
-pydantic = "^2.10.4"
-
-
-[build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires-python = ">=3.11"
+dependencies = [
+    "matplotlib>=3.10.1",
+    "pydantic>=2.10.6",
+    "rich>=13.9.4",
+    "scipy>=1.15.2",
+    "typer>=0.15.2",
+]
