@@ -176,7 +176,6 @@ public:
                                    int KBLOCK);
   
   void Partation_Tensor(int block_m=64, int block_k=128, int M=64, int K=32, int reserve = 2);
-  // void Partation_Tensor(int M=64, int K=32);
   uint32_t reserve_addr2offset(int addr);
 
   ElementDistribution WeightDistribution() const {
@@ -283,6 +282,8 @@ public:
     if (seg_row_indices_residue != nullptr) {
       CUDA_CALL(cudaFree(seg_row_indices_residue));
     }
+    if (values != nullptr) CUDA_CALL(cudaFree(values));
+    if (meta != nullptr) CUDA_CALL(cudaFree(meta));
   }
 
   CudaSparseMatrix(const CudaSparseMatrix &) = delete;

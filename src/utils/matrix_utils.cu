@@ -696,7 +696,7 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     CUDA_CALL(cudaMemcpy(values, values_half, compressed_len * sizeof(half), cudaMemcpyHostToDevice));
     CUDA_CALL(cudaMalloc((void **)&meta, compressed_len / 16 * sizeof(uint32_t)));
     CUDA_CALL(cudaMemcpy(meta, sparse_matrix.meta, compressed_len / 16 * sizeof(uint32_t), cudaMemcpyHostToDevice));
-    free(values_half);
+    delete[] values_half;
   }
 }
 
@@ -772,7 +772,7 @@ void Matrix::Transpose() {
   }
   memcpy(values_, buf, rows_ * columns_ * sizeof(float));
   std::swap(rows_, columns_);
-  free(buf);
+  delete[] buf;
 }
 
 template <typename Value>
@@ -978,7 +978,7 @@ void SparseMatrix::InitFromMTX(const std::string &file_path, Swizzle row_swizzle
 	}
 	nonzeros_ = loc[nonzeros_];
 	temp_v[nonzeros_].row = rows_;
-	free(loc);
+	delete[] loc;
 
   std::vector<float> values_staging(nonzeros_);
   std::vector<int> row_offsets_staging(rows_ + 1);
@@ -997,7 +997,7 @@ void SparseMatrix::InitFromMTX(const std::string &file_path, Swizzle row_swizzle
     if(row_offsets_staging[i] == 0) row_offsets_staging[i] = row_offsets_staging[i-1];
 	}
 	row_offsets_staging[rows_] = nonzeros_;
-  free(temp_v);
+  delete[] temp_v;
 
   std::vector<int> row_offsets_staging1, column_indices_staging1;
   std::vector<float> values_staging1;
@@ -1331,46 +1331,6 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
   std::memcpy(seg_row_indices_residue,row_indices_residue_staging.data(),sizeof(int)*n_segs_residue);
 }
 
-  static std::vector<std::vector<int>> combinations(int m, int n) {
-    std::vector<std::vector<int>> combs;
-
-    std::vector<bool> v(m, 0);
-    fill(v.begin(), v.begin() + n, true);
-    do {
-      std::vector<int> comb;
-      for (int i = 0; i < m; i++) {
-        if (v[i]) {
-          comb.push_back(i);
-        }
-      }
-      combs.push_back(comb);
-    } while (prev_permutation(v.begin(), v.end()));
-    return combs;
-  }
-
-  static std::unordered_map<uint32_t, uint32_t> ncols_to_branch(int n_values, int K) {
-    assert(n_values <= sizeof(uint32_t) * 8);
-    int n_bits = sizeof(uint32_t) * 8 / n_values;
-    assert(K <= (1 << n_bits));
-
-    uint32_t idx = 0;
-    std::unordered_map<uint32_t, uint32_t> ret;
-    for (int n = n_values; n > 0; n--) {
-      for (auto comb : combinations(K, n)) {
-        uint32_t branch = 0;
-        for (auto x : comb) {
-          branch = (branch << n_bits) | x;
-        }
-        for (auto i = comb.size(); i < n_values; i++) {
-          branch <<= n_bits;
-        }
-        assert(!ret.count(branch));
-        ret[branch] = idx++;
-      }
-    }
-    return ret;
-  }
-
   uint32_t SparseMatrix::reserve_addr2offset(int addr)
   {
     int row = addr / 64;
@@ -1417,13 +1377,26 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
     int max_block_count = 0;
     int count = 0;
 
-    printf("begin\n");
+    float* block_dense = new float[M*block_k];
+    // sparse tensor
+    float* block_values = new float[M * (block_k / 2)];
+    uint32_t* block_meta = new uint32_t[(M / 2) * (block_k / 16)];
+    // reserve tensor
+    int* block_empty_idx = new int[T * reserve * 3];
+    uint32_t* block_reserve_pos = new uint32_t[T * reserve];
+    int* unused = new int[T];  // 4
+    int* used = new int[T];
+    // csr 
+    uint16_t* block_csr_rows = new uint16_t[M];
+    uint8_t* block_csr_cols = new uint8_t[csr_len];
+    float* block_csr_values = new float[csr_len];
+
+    // printf("begin\n");
     for(int i=0; i<block_row_num; i++)
     {
       for(int j=0; j<block_col_num; j++)
       {
         // read block dense
-        float* block_dense = new float[M*block_k];
         for(int m = 0; m < M; m++)
         {
           for(int n = 0; n<block_k; n++)
@@ -1434,34 +1407,21 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
           }
         }
         
-        // sparse tensor
-        float* block_values = new float[M * (block_k / 2)];
-        uint32_t* block_meta = new uint32_t[(M / 2) * (block_k / 16)];
         for(size_t t=0; t<M*block_k/2; t++) block_values[t] = 0;
         for(size_t t=0; t<M*block_k/32; t++) block_meta[t] = 0;
-
-        // reserve tensor
-        int* block_empty_idx = new int[T * reserve * 3];
-        uint32_t* block_reserve_pos = new uint32_t[T * reserve];
-        int* unused = new int[T];  // 4
-        int* used = new int[T];
 
         for(size_t t=0; t<T * reserve; t++) block_empty_idx[t] = 0;
         for(size_t t=0; t<T * reserve; t++) block_reserve_pos[t] = 0;
         for(int t=0; t<T; t++) unused[t] = 0;
         for(int t=0; t<T; t++) used[t] = 0;
 
-        // csr 
-        uint16_t* block_csr_rows = new uint16_t[M];
-        uint8_t* block_csr_cols = new uint8_t[csr_len];
-        float* block_csr_values = new float[csr_len];
         for(size_t t=0; t<M; t++) block_csr_rows[t] = 0;
         for(size_t t=0; t<csr_len; t++) block_csr_cols[t] = 0;
         for(size_t t=0; t<csr_len; t++) block_csr_values[t] = 0;
 
         int block_count = 0;
 
-        // unused reserve
+    //     // unused reserve
         for(int k = 0; k < block_k / K; k++)
         {
           for(int m = 0; m < M; m++)
@@ -1597,9 +1557,9 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
           }
         }
 
-        int block_csr_rows_addr = (i * block_row_num + j) * M;
-        int block_csr_cols_addr = (i * block_row_num + j) * csr_len;
-        int block_csr_values_addr = (i * block_row_num + j) * csr_len;
+        int block_csr_rows_addr = (i * block_col_num + j) * M;
+        int block_csr_cols_addr = (i * block_col_num + j) * csr_len;
+        int block_csr_values_addr = (i * block_col_num + j) * csr_len;
         for(int m=0; m < M; m++) csr_rows[block_csr_rows_addr + m] = block_csr_rows[m];
         for(int m=0; m < csr_len; m++) csr_cols[block_csr_cols_addr + m] = block_csr_cols[m];
         for(int m=0; m < csr_len; m++) csr_values[block_csr_values_addr + m] = block_csr_values[m];
@@ -1631,11 +1591,28 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
       }
     }
 
-    printf("dense total: %d\n", row_num * col_num);
-    printf("sparse total: %d\n", this->nonzeros_);
-    printf("count: %d\n", count);
-    printf("unused: %d\n", total_unused);
-    printf("used: %d\n", total_used);
+    delete[] reserve_pos;
+    delete[] csr_rows;
+    delete[] csr_cols;
+    delete[] csr_values;
+
+    delete[] dense;
+    delete[] block_dense;
+    delete[] block_values;
+    delete[] block_meta;
+    delete[] block_empty_idx;
+    delete[] block_reserve_pos;
+    delete[] unused;
+    delete[] used;
+    delete[] block_csr_rows;
+    delete[] block_csr_cols;
+    delete[] block_csr_values;
+
+    // printf("dense total: %d\n", row_num * col_num);
+    // printf("sparse total: %d\n", this->nonzeros_);
+    // printf("count: %d\n", count);
+    // printf("unused: %d\n", total_unused);
+    // printf("used: %d\n", total_used);
   }
 
   // void SparseMatrix::Partation_Tensor(int M, int K) {

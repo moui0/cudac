@@ -143,5 +143,6 @@ TEST_F(SpMMTest1, WGSpMM) {
 
   CUDA_CALL(cudaFree(dense_gpu));
   CUDA_CALL(cudaFree(output_gpu));
-  free(output);
+  delete[] dense;
+  delete[] output;
 }

@@ -5,7 +5,7 @@
 #include "utils/matrix_utils.h"
 
 constexpr int m = 64;
-constexpr int n = 8;
+constexpr int n = 64;
 constexpr int k = 128;
 
 int main() {
@@ -70,7 +70,7 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<64, 8, 128, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+  wgspmm<m, n, k, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
                      dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);
