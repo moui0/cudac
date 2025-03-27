@@ -12,16 +12,19 @@
 #include "spmm/wgspmm/tma_utils.h"
 #include "utils/basic_utils.h"
 
-template <uint32_t m, uint32_t n, uint32_t k, uint32_t multicast>
+template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t multicast>
 struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_M = m;
   static constexpr uint32_t SHAPE_N = n;
   static constexpr uint32_t SHAPE_K = k;
 
   static constexpr uint32_t BLOCK_M = 64;
-  static constexpr uint32_t BLOCK_N = 64;
+  static constexpr uint32_t BLOCK_N = N;
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
+  static constexpr uint32_t MMA_M = BLOCK_M;
+  static constexpr uint32_t MMA_N = BLOCK_N;
+  static constexpr uint32_t MMA_K = 32;
 
   static constexpr uint32_t kNumTMAMulticast = multicast;
   static constexpr uint32_t kNumIterations = SHAPE_K / BLOCK_K;
@@ -55,7 +58,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
                        const __grid_constant__ CUtensorMap tensor_map_a,
                        const __grid_constant__ CUtensorMap tensor_map_b,
                        const __grid_constant__ CUtensorMap tensor_map_d) {
-  using WGMMA = typename FP16MMASelector<Config::BLOCK_N>::type;
+  // using WGMMA = typename FP16MMASelector<Config::BLOCK_N>::type;
 
   const uint32_t warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
   const uint32_t lane_idx = get_lane_id();
@@ -135,7 +138,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     }
   } else {
     // Compute warpgroup
-    half accum[WGMMA::kNumAccum] = {};
+    half accum[Config::kNumAccum] = {};
 
     // Empty barrier arrival
     auto empty_barrier_arrive = [&]() {
@@ -149,7 +152,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
 #pragma unroll
     for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
-      constexpr int K_ITER_INNER = Config::BLOCK_K / WGMMA::K;
+      constexpr int K_ITER_INNER = Config::BLOCK_K / Config::MMA_K;
       constexpr int K_HALF = K_ITER_INNER / 2;
 
       full_barrier->wait(k_iter & 1);
@@ -168,25 +171,26 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
       // MMA
 #pragma unroll
-      for (int i = 0; i < WGMMA::kNumAccum / 2; i++) {
+      for (int i = 0; i < Config::kNumAccum / 2; i++) {
         warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
       }
       warpgroup_arrive();
 #pragma unroll
       for (int k = 0; k < K_HALF; k++) {
-        auto desc_a = make_smem_desc(smem_a + k * WGMMA::K / 2, 1);
-        auto desc_b1 = make_smem_desc(smem_b1 + k * WGMMA::K, 1);
-        WGMMA::wgmma(desc_a, desc_b1, accum, true, meta[k]);
+        auto desc_a = make_smem_desc(smem_a + k * Config::MMA_K / 2, 1);
+        auto desc_b1 = make_smem_desc(smem_b1 + k * Config::MMA_K, 1);
+        wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
       }
 #pragma unroll
       for (int k = K_HALF; k < K_ITER_INNER; k++) {
-        auto desc_a = make_smem_desc(smem_a + k * WGMMA::K / 2, 1);
-        auto desc_b2 = make_smem_desc(smem_b2 + (k - K_HALF) * WGMMA::K, 1);
-        WGMMA::wgmma(desc_a, desc_b2, accum, true, meta[k]);
+        auto desc_a = make_smem_desc(smem_a + k * Config::MMA_K / 2, 1);
+        auto desc_b2 =
+            make_smem_desc(smem_b2 + (k - K_HALF) * Config::MMA_K, 1);
+        wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
       }
       warpgroup_commit_batch();
 #pragma unroll
-      for (int i = 0; i < WGMMA::kNumAccum / 2; i++) {
+      for (int i = 0; i < Config::kNumAccum / 2; i++) {
         warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
       }
       warpgroup_wait<0>();
@@ -195,9 +199,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     }
 
     // Write back to shared memory using STSM
-    static_assert(WGMMA::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
+    static_assert(Config::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
 #pragma unroll
-    for (auto i = 0; i < WGMMA::kNumAccum / 8; ++i) {
+    for (auto i = 0; i < Config::kNumAccum / 8; ++i) {
       SM90_U32x4_STSM_N<half2>::copy(
           half2(accum[i * 8 + 0], accum[i * 8 + 1]),
           half2(accum[i * 8 + 2], accum[i * 8 + 3]),
@@ -206,14 +210,14 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
           smem_d + (warp_idx * 16 + lane_idx % 16) * Config::BLOCK_N + i * 16 +
               8 * (lane_idx / 16));
     }
-    if constexpr (WGMMA::kNumAccum % 8 != 0) {
+    if constexpr (Config::kNumAccum % 8 != 0) {
       SM90_U32x2_STSM_N<half2>::copy(
-          half2(accum[WGMMA::kNumAccum / 8 * 8 + 0],
-                accum[WGMMA::kNumAccum / 8 * 8 + 1]),
-          half2(accum[WGMMA::kNumAccum / 8 * 8 + 2],
-                accum[WGMMA::kNumAccum / 8 * 8 + 3]),
+          half2(accum[Config::kNumAccum / 8 * 8 + 0],
+                accum[Config::kNumAccum / 8 * 8 + 1]),
+          half2(accum[Config::kNumAccum / 8 * 8 + 2],
+                accum[Config::kNumAccum / 8 * 8 + 3]),
           smem_d + (warp_idx * 16 + lane_idx % 16) * Config::BLOCK_N +
-              WGMMA::kNumAccum / 8 * 16);
+              Config::kNumAccum / 8 * 16);
     }
     cute::tma_store_fence();
     cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
@@ -233,7 +237,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t kNumTMAMulticast>
 __host__ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
                      half* output_gpu) {
-  using Config = WGSpMMConfig<m, n, k, kNumTMAMulticast>;
+  using Config = WGSpMMConfig<m, n, k, n, kNumTMAMulticast>;
 
   // tensor map
   auto tma_meta_desc = make_2d_tma_desc(

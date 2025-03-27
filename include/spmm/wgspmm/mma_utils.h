@@ -2,145 +2,198 @@
 #define __MMA_UTILS__
 
 #include <cuda_fp16.h>
+#include <cuda_runtime_api.h>
 #include <cstdint>
+#include <cute/arch/mma_sm90.hpp>
+#include <cute/layout.hpp>
+#include <cute/numeric/complex.hpp>
+#include <cute/numeric/numeric_types.hpp>
 
-struct SM90_64x8x32_F16F16F16 {
-  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               uint32_t& d00, uint32_t& d01, bool scale_d,
-                               uint32_t const& sp_meta) {
-    asm volatile(
-        "{\n"
-        ".reg .pred p;\n"
-        "setp.ne.b32 p, %5, 0;\n"
-        "wgmma.mma_async.sp.sync.aligned.m64n8k32.f16.f16.f16 "
-        "{%0, %1},"          // d
-        " %2, "              // a-desc
-        " %3, "              // b-desc
-        " %4, "              // sp-meta
-        " 0, "               // sp-sel
-        " p, 1, 1, 0, 0;\n"  // scale-d
-        "}\n"
-        : "+r"(d00), "+r"(d01)
-        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(scale_d)));
+template <typename Config>
+__device__ __forceinline__ void wgmma(uint64_t const& desc_a,
+                                      uint64_t const& desc_b, half* _d,
+                                      bool scale_d, uint32_t sp_meta) {
+  using MNK = cute::Shape<typename cute::C<Config::MMA_M>::type,
+                          typename cute::C<Config::MMA_N>::type,
+                          typename cute::C<Config::MMA_K>::type>;
+  using WGMMA = decltype(cute::SM90::GMMA::ss_op_selector_sparse<
+                         cute::half_t, cute::half_t, cute::half_t, MNK>());
+  auto d = reinterpret_cast<uint32_t*>(_d);
+  if constexpr (Config::MMA_N == 8) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], sp_meta);
+  } else if constexpr (Config::MMA_N == 16) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], sp_meta);
+  } else if constexpr (Config::MMA_N == 24) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], sp_meta);
+  } else if constexpr (Config::MMA_N == 32) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               sp_meta);
+  } else if constexpr (Config::MMA_N == 40) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], sp_meta);
+  } else if constexpr (Config::MMA_N == 48) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], sp_meta);
+  } else if constexpr (Config::MMA_N == 56) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], sp_meta);
+  } else if constexpr (Config::MMA_N == 64) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], sp_meta);
+  } else if constexpr (Config::MMA_N == 72) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], sp_meta);
+  } else if constexpr (Config::MMA_N == 80) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], sp_meta);
+  } else if constexpr (Config::MMA_N == 88) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], sp_meta);
+  } else if constexpr (Config::MMA_N == 96) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], sp_meta);
+  } else if constexpr (Config::MMA_N == 104) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               sp_meta);
+  } else if constexpr (Config::MMA_N == 112) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], sp_meta);
+  } else if constexpr (Config::MMA_N == 120) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], sp_meta);
+  } else if constexpr (Config::MMA_N == 128) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], sp_meta);
+  } else if constexpr (Config::MMA_N == 136) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], sp_meta);
+  } else if constexpr (Config::MMA_N == 144) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], sp_meta);
+  } else if constexpr (Config::MMA_N == 152) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], sp_meta);
+  } else if constexpr (Config::MMA_N == 160) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], sp_meta);
+  } else if constexpr (Config::MMA_N == 168) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], sp_meta);
+  } else if constexpr (Config::MMA_N == 176) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               sp_meta);
+  } else if constexpr (Config::MMA_N == 184) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], sp_meta);
+  } else if constexpr (Config::MMA_N == 192) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], sp_meta);
+  } else if constexpr (Config::MMA_N == 200) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], sp_meta);
+  } else if constexpr (Config::MMA_N == 208) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], sp_meta);
+  } else if constexpr (Config::MMA_N == 216) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], d[52],
+               d[53], sp_meta);
+  } else if constexpr (Config::MMA_N == 224) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], d[52],
+               d[53], d[54], d[55], sp_meta);
+  } else if constexpr (Config::MMA_N == 232) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], d[52],
+               d[53], d[54], d[55], d[56], d[57], sp_meta);
+  } else if constexpr (Config::MMA_N == 240) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], d[52],
+               d[53], d[54], d[55], d[56], d[57], d[58], d[59], sp_meta);
+  } else if constexpr (Config::MMA_N == 248) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], d[52],
+               d[53], d[54], d[55], d[56], d[57], d[58], d[59], d[60], d[61],
+               sp_meta);
+  } else if constexpr (Config::MMA_N == 256) {
+    WGMMA::fma(desc_a, desc_b, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+               d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16],
+               d[17], d[18], d[19], d[20], d[21], d[22], d[23], d[24], d[25],
+               d[26], d[27], d[28], d[29], d[30], d[31], d[32], d[33], d[34],
+               d[35], d[36], d[37], d[38], d[39], d[40], d[41], d[42], d[43],
+               d[44], d[45], d[46], d[47], d[48], d[49], d[50], d[51], d[52],
+               d[53], d[54], d[55], d[56], d[57], d[58], d[59], d[60], d[61],
+               d[62], d[63], sp_meta);
+  } else {
+    static_assert(Config::MMA_N == -1, "Unsupported mma shape N");
   }
-  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               half* d, bool scale_d, uint32_t sp_meta) {
-    wgmma(desc_a, desc_b, (reinterpret_cast<uint32_t*>(d))[0],
-          (reinterpret_cast<uint32_t*>(d))[1], scale_d, sp_meta);
-  }
-
-  static constexpr int M = 64;
-  static constexpr int N = 8;
-  static constexpr int K = 32;
-  static constexpr int kNumAccum = M * N / 128;
-};
-
-struct SM90_64x32x32_F16F16F16 {
-  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               uint32_t& d00, uint32_t& d01, uint32_t& d02,
-                               uint32_t& d03, uint32_t& d04, uint32_t& d05,
-                               uint32_t& d06, uint32_t& d07, bool scale_d,
-                               uint32_t const& sp_meta) {
-    asm volatile(
-        "{\n"
-        ".reg .pred p;\n"
-        "setp.ne.b32 p, %11, 0;\n"
-        "wgmma.mma_async.sp.sync.aligned.m64n32k32.f16.f16.f16 "
-        "{%0, %1, %2, %3, %4, %5, %6, %7},"  // d
-        " %8, "                              // a-desc
-        " %9, "                              // b-desc
-        " %10, "                             // sp-meta
-        " 0, "                               // sp-sel
-        " p, 1, 1, 0, 0;\n"                  // scale-d
-        "}\n"
-        : "+r"(d00), "+r"(d01), "+r"(d02), "+r"(d03), "+r"(d04), "+r"(d05),
-          "+r"(d06), "+r"(d07)
-        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(scale_d)));
-  }
-  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               half* d, bool scale_d, uint32_t sp_meta) {
-    wgmma(desc_a, desc_b, (reinterpret_cast<uint32_t*>(d))[0],
-          (reinterpret_cast<uint32_t*>(d))[1],
-          (reinterpret_cast<uint32_t*>(d))[2],
-          (reinterpret_cast<uint32_t*>(d))[3],
-          (reinterpret_cast<uint32_t*>(d))[4],
-          (reinterpret_cast<uint32_t*>(d))[5],
-          (reinterpret_cast<uint32_t*>(d))[6],
-          (reinterpret_cast<uint32_t*>(d))[7], scale_d, sp_meta);
-  }
-
-  static constexpr int M = 64;
-  static constexpr int N = 32;
-  static constexpr int K = 32;
-  static constexpr int kNumAccum = M * N / 128;
-};
-
-struct SM90_64x64x32_F16F16F16 {
-  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               uint32_t& d00, uint32_t& d01, uint32_t& d02,
-                               uint32_t& d03, uint32_t& d04, uint32_t& d05,
-                               uint32_t& d06, uint32_t& d07, uint32_t& d08,
-                               uint32_t& d09, uint32_t& d10, uint32_t& d11,
-                               uint32_t& d12, uint32_t& d13, uint32_t& d14,
-                               uint32_t& d15, bool scale_d,
-                               uint32_t const& sp_meta) {
-    asm volatile(
-        "{\n"
-        ".reg .pred p;\n"
-        "setp.ne.b32 p, %19, 0;\n"
-        "wgmma.mma_async.sp.sync.aligned.m64n64k32.f16.f16.f16 "
-        "{ %0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14, %15 },"             // d
-        " %16, "              // a-desc
-        " %17, "              // b-desc
-        " %18, "             // sp-meta
-        " 0, "               // sp-sel
-        " p, 1, 1, 0, 0;\n"  // scale-d
-        "}\n"
-        : "+r"(d00), "+r"(d01), "+r"(d02), "+r"(d03), "+r"(d04), "+r"(d05),
-          "+r"(d06), "+r"(d07), "+r"(d08), "+r"(d09), "+r"(d10), "+r"(d11),
-          "+r"(d12), "+r"(d13), "+r"(d14), "+r"(d15)
-        : "l"(desc_a), "l"(desc_b), "r"(sp_meta), "r"(int32_t(scale_d)));
-  }
-  __device__ static void wgmma(uint64_t const& desc_a, uint64_t const& desc_b,
-                               half* d, bool scale_d, uint32_t sp_meta) {
-    wgmma(desc_a, desc_b, (reinterpret_cast<uint32_t*>(d))[0],
-          (reinterpret_cast<uint32_t*>(d))[1],
-          (reinterpret_cast<uint32_t*>(d))[2],
-          (reinterpret_cast<uint32_t*>(d))[3],
-          (reinterpret_cast<uint32_t*>(d))[4],
-          (reinterpret_cast<uint32_t*>(d))[5],
-          (reinterpret_cast<uint32_t*>(d))[6],
-          (reinterpret_cast<uint32_t*>(d))[7], 
-          (reinterpret_cast<uint32_t*>(d))[8], 
-          (reinterpret_cast<uint32_t*>(d))[9],
-          (reinterpret_cast<uint32_t*>(d))[10],
-          (reinterpret_cast<uint32_t*>(d))[11],
-          (reinterpret_cast<uint32_t*>(d))[12],
-          (reinterpret_cast<uint32_t*>(d))[13],
-          (reinterpret_cast<uint32_t*>(d))[14],
-          (reinterpret_cast<uint32_t*>(d))[15], 
-          scale_d, sp_meta);
-  }
-
-  static constexpr int M = 64;
-  static constexpr int N = 64;
-  static constexpr int K = 32;
-  static constexpr int kNumAccum = M * N / 128;
-};
-
-template <int N>
-struct FP16MMASelector {
-  static constexpr auto select_type() {
-    if constexpr (N == 8)
-      return SM90_64x8x32_F16F16F16();
-    if constexpr (N == 32)
-      return SM90_64x32x32_F16F16F16();
-    if constexpr (N == 64)
-      return SM90_64x64x32_F16F16F16();
-  }
-
-  using type = decltype(select_type());
-};
+}
 
 template <typename dtype_t>
 struct SM90_U32x2_STSM_N {
@@ -183,16 +236,16 @@ __device__ void warpgroup_fence_operand(uint32_t& reg) {
   asm volatile("" : "+r"(reg)::"memory");
 }
 
-__forceinline__ __device__ uint32_t get_lane_id() {
-  uint32_t lane_id;
-  asm("mov.u32 %0, %laneid;" : "=r"(lane_id));
-  return lane_id;
-}
-
 template <int N>
 __device__ void warpgroup_wait() {
   static_assert(N >= 0 and N <= 7, "WGMMA wait: N must be in range [0, 7]");
   asm volatile("wgmma.wait_group.sync.aligned %0;\n" ::"n"(N) : "memory");
+}
+
+__forceinline__ __device__ uint32_t get_lane_id() {
+  uint32_t lane_id;
+  asm("mov.u32 %0, %laneid;" : "=r"(lane_id));
+  return lane_id;
 }
 
 union GmmaDescriptor {
