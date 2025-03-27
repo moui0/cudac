@@ -70,7 +70,7 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+  wgspmm<m, n, k, 64, 1, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
                      dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);

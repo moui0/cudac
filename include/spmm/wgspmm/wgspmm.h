@@ -12,7 +12,8 @@
 #include "spmm/wgspmm/tma_utils.h"
 #include "utils/basic_utils.h"
 
-template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t multicast>
+template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
+          uint32_t multicast>
 struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_M = m;
   static constexpr uint32_t SHAPE_N = n;
@@ -22,33 +23,53 @@ struct WGSpMMConfig {
   static constexpr uint32_t BLOCK_N = N;
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
+
   static constexpr uint32_t MMA_M = BLOCK_M;
   static constexpr uint32_t MMA_N = BLOCK_N;
   static constexpr uint32_t MMA_K = 32;
 
+  static constexpr uint32_t kNumStages = stages;
   static constexpr uint32_t kNumTMAMulticast = multicast;
-  static constexpr uint32_t kNumIterations = SHAPE_K / BLOCK_K;
+
+  static constexpr uint32_t kFullKOfAllStages = kNumStages * BLOCK_K;
+  static constexpr uint32_t kNumIterations = SHAPE_K / kFullKOfAllStages;
   static constexpr uint32_t kNumAccum = BLOCK_M * BLOCK_N / 128;
 
-  static constexpr uint32_t SMEM_META_SIZE =
+  static constexpr uint32_t SMEM_META_SIZE_PER_STAGE =
       BLOCK_M / 2 * BLOCK_K / 16 * sizeof(uint32_t);
-  static constexpr uint32_t SMEM_A_SIZE = BLOCK_M * BLOCK_K_HALF * sizeof(half);
-  static constexpr uint32_t SMEM_B_SIZE_HALF =
+  static constexpr uint32_t SMEM_A_SIZE_PER_STAGE =
+      BLOCK_M * BLOCK_K_HALF * sizeof(half);
+  static constexpr uint32_t SMEM_B_SIZE_HALF_PER_STAGE =
       BLOCK_N * BLOCK_K_HALF * sizeof(half);
-  static constexpr uint32_t SMEM_B_SIZE = SMEM_B_SIZE_HALF * 2;
+  static constexpr uint32_t SMEM_B_SIZE_PER_STAGE =
+      SMEM_B_SIZE_HALF_PER_STAGE * 2;
+  static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE = 2 * sizeof(uint64_t);
   static constexpr uint32_t SMEM_D_SIZE = BLOCK_M * BLOCK_N * sizeof(half);
+
+  static constexpr uint32_t SMEM_META_SIZE =
+      kNumStages * SMEM_META_SIZE_PER_STAGE;
+  static constexpr uint32_t SMEM_A_SIZE = kNumStages * SMEM_A_SIZE_PER_STAGE;
+  static constexpr uint32_t SMEM_B_SIZE_HALF =
+      kNumStages * SMEM_B_SIZE_HALF_PER_STAGE;
+  static constexpr uint32_t SMEM_B_SIZE = SMEM_B_SIZE_HALF * 2;
+  static constexpr uint32_t SMEM_BARRIER_SIZE =
+      kNumStages * SMEM_BARRIER_SIZE_PER_STAGE;
+
   static constexpr uint32_t SMEM_SIZE = SMEM_META_SIZE + SMEM_A_SIZE +
-                                        SMEM_B_SIZE + SMEM_D_SIZE +
-                                        2 * sizeof(uint64_t);
+                                        SMEM_B_SIZE + SMEM_BARRIER_SIZE +
+                                        SMEM_D_SIZE;
+  static_assert(SMEM_SIZE <= 232448);
 
   static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);
   static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);
   static constexpr uint32_t kNumTMAThreads = 128;
   static constexpr uint32_t kNumComputeThreads = 128;
 
+  static_assert(SHAPE_N % 8 == 0);
   static_assert(SHAPE_M >= BLOCK_M && SHAPE_M % BLOCK_M == 0);
   static_assert(SHAPE_N >= BLOCK_N && SHAPE_N % BLOCK_N == 0);
-  static_assert(SHAPE_K >= BLOCK_K && SHAPE_K % BLOCK_K == 0);
+  static_assert(SHAPE_K >= kFullKOfAllStages &&
+                SHAPE_K % kFullKOfAllStages == 0);
   static_assert(SHAPE_M % (BLOCK_M * kNumTMAMulticast) == 0 &&
                 GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
 };
@@ -58,7 +79,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
                        const __grid_constant__ CUtensorMap tensor_map_a,
                        const __grid_constant__ CUtensorMap tensor_map_b,
                        const __grid_constant__ CUtensorMap tensor_map_d) {
-  // using WGMMA = typename FP16MMASelector<Config::BLOCK_N>::type;
+  using Barrier = cutlass::arch::ClusterTransactionBarrier;
 
   const uint32_t warp_idx = __shfl_sync(0xffffffff, threadIdx.x / 32, 0);
   const uint32_t lane_idx = get_lane_id();
@@ -80,27 +101,48 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   static_assert(Config::SMEM_D_SIZE % 1024 == 0);
 
   auto smem_d = reinterpret_cast<half*>(smem_buffer);
-  auto smem_a = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE);
-  auto smem_b1 = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
-                                         Config::SMEM_A_SIZE);
-  auto smem_b2 =
-      reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
-                              Config::SMEM_A_SIZE + Config::SMEM_B_SIZE_HALF);
-  auto smem_meta =
-      reinterpret_cast<uint32_t*>(smem_buffer + Config::SMEM_D_SIZE +
-                                  Config::SMEM_A_SIZE + Config::SMEM_B_SIZE);
-  auto barrier = reinterpret_cast<cutlass::arch::ClusterTransactionBarrier*>(
+  half* smem_a[Config::kNumStages];
+  half* smem_b1[Config::kNumStages];
+  half* smem_b2[Config::kNumStages];
+  uint32_t* smem_meta[Config::kNumStages];
+  Barrier* full_barriers[Config::kNumStages];
+  Barrier* empty_barriers[Config::kNumStages];
+
+  // Fill shared memory pointers
+#pragma unroll
+  for (int i = 0; i < Config::kNumStages; i++) {
+    smem_a[i] = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
+                                        i * Config::SMEM_A_SIZE_PER_STAGE);
+    smem_b1[i] = reinterpret_cast<half*>(
+        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
+        i * Config::SMEM_B_SIZE_HALF_PER_STAGE);
+    smem_b2[i] = reinterpret_cast<half*>(
+        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
+        Config::SMEM_B_SIZE_HALF + i * Config::SMEM_B_SIZE_HALF_PER_STAGE);
+    smem_meta[i] = reinterpret_cast<uint32_t*>(
+        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
+        Config::SMEM_B_SIZE + i * Config::SMEM_META_SIZE_PER_STAGE);
+  }
+
+  // Fill barriers
+  auto barrier = reinterpret_cast<Barrier*>(
       smem_buffer + Config::SMEM_META_SIZE + Config::SMEM_A_SIZE +
       Config::SMEM_B_SIZE + Config::SMEM_D_SIZE);
-  auto full_barrier = barrier;
-  auto empty_barrier = barrier + 1;
+#pragma unroll
+  for (int i = 0; i < Config::kNumStages; i++) {
+    full_barriers[i] = barrier + i;
+    empty_barriers[i] = barrier + Config::kNumStages + i;
+  }
 
-  static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
   // Initialize barriers
+  static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
   if (threadIdx.x == Config::kNumComputeThreads) {
-    full_barrier->init(1);
-    empty_barrier->init(Config::kNumTMAMulticast * Config::kNumComputeThreads /
-                        32);
+#pragma unroll
+    for (int i = 0; i < Config::kNumStages; i++) {
+      full_barriers[i]->init(1);
+      empty_barriers[i]->init(Config::kNumTMAMulticast *
+                              Config::kNumComputeThreads / 32);
+    }
     cutlass::arch::fence_view_async_shared();
     (Config::kNumTMAMulticast > 1) ? cutlass::arch::fence_barrier_init()
                                    : void();
@@ -112,90 +154,109 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     if (threadIdx.x == Config::kNumComputeThreads) {
 #pragma unroll
       for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
-        empty_barrier->wait((k_iter + 1) & 1);
+        constexpr int kNumInnerStages = Config::kNumStages;
+#pragma unroll
+        for (uint32_t s = 0; s < kNumInnerStages; s++) {
+          empty_barriers[s]->wait((k_iter + 1) & 1);
 
-        tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(full_barrier),
-                 smem_meta, k_iter * Config::BLOCK_K / 16,
-                 blockIdx.x * Config::BLOCK_M / 2);
-        tma_copy(&tensor_map_a, reinterpret_cast<uint64_t*>(full_barrier),
-                 smem_a, k_iter * Config::BLOCK_K_HALF,
-                 blockIdx.x * Config::BLOCK_M);
-        tma_copy<Config::kNumTMAMulticast>(
-            &tensor_map_b, reinterpret_cast<uint64_t*>(full_barrier), smem_b1,
-            k_iter * Config::BLOCK_K, blockIdx.y * Config::BLOCK_N);
-        tma_copy<Config::kNumTMAMulticast>(
-            &tensor_map_b, reinterpret_cast<uint64_t*>(full_barrier), smem_b2,
-            k_iter * Config::BLOCK_K + Config::BLOCK_K_HALF,
-            blockIdx.y * Config::BLOCK_N);
+          auto& full_barrier = *full_barriers[s];
+          int k_block_idx = k_iter * Config::kNumStages + s;
 
-        full_barrier->arrive_and_expect_tx(
-            Config::SMEM_META_SIZE + Config::SMEM_A_SIZE + Config::SMEM_B_SIZE);
-      }
-      // To safely deconstruct distributed shared barriers, we need another round of empty waits
-      if constexpr (Config::kNumTMAMulticast > 1) {
-        empty_barrier->wait(1);
+          tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(&full_barrier),
+                   smem_meta[s], k_block_idx * Config::BLOCK_K / 16,
+                   blockIdx.x * Config::BLOCK_M / 2);
+          tma_copy(&tensor_map_a, reinterpret_cast<uint64_t*>(&full_barrier),
+                   smem_a[s], k_block_idx * Config::BLOCK_K_HALF,
+                   blockIdx.x * Config::BLOCK_M);
+          tma_copy<Config::kNumTMAMulticast>(
+              &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
+              smem_b1[s], k_block_idx * Config::BLOCK_K,
+              blockIdx.y * Config::BLOCK_N);
+          tma_copy<Config::kNumTMAMulticast>(
+              &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
+              smem_b2[s], k_block_idx * Config::BLOCK_K + Config::BLOCK_K_HALF,
+              blockIdx.y * Config::BLOCK_N);
+
+          full_barrier.arrive_and_expect_tx(Config::SMEM_META_SIZE_PER_STAGE +
+                                            Config::SMEM_A_SIZE_PER_STAGE +
+                                            Config::SMEM_B_SIZE_PER_STAGE);
+        }
+        // To safely deconstruct distributed shared barriers, we need another round of empty waits
+        if constexpr (Config::kNumTMAMulticast > 1) {
+#pragma unroll
+          for (uint32_t s = 0; s < Config::kNumStages; s++) {
+            empty_barriers[s]->wait(1);
+          }
+        }
       }
     }
   } else {
+    // NOTES: use `__shfl_sync` to encourage NVCC to use unified registers
+    const auto math_wg_idx =
+        __shfl_sync(0xffffffff, threadIdx.x / Config::kNumComputeThreads, 0);
+
     // Compute warpgroup
     half accum[Config::kNumAccum] = {};
 
     // Empty barrier arrival
-    auto empty_barrier_arrive = [&]() {
+    auto empty_barrier_arrive = [&](int s) {
       if constexpr (Config::kNumTMAMulticast == 1) {
-        lane_idx == 0 ? empty_barrier->arrive() : void();
+        lane_idx == 0 ? empty_barriers[s]->arrive() : void();
       } else {
-        lane_idx < Config::kNumTMAMulticast ? empty_barrier->arrive(lane_idx)
-                                            : void();
+        lane_idx < Config::kNumTMAMulticast
+            ? empty_barriers[s]->arrive(lane_idx)
+            : void();
       }
     };
 
 #pragma unroll
     for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
-      constexpr int K_ITER_INNER = Config::BLOCK_K / Config::MMA_K;
-      constexpr int K_HALF = K_ITER_INNER / 2;
+      constexpr int kNumInnerStages = Config::kNumStages;
+      constexpr int NUM_MMA = Config::BLOCK_K / Config::MMA_K;
+      constexpr int NUM_MMA_HALF = NUM_MMA / 2;
 
-      full_barrier->wait(k_iter & 1);
-
-      // Load sparse matrix metadata
-      uint32_t meta[K_ITER_INNER] = {};
 #pragma unroll
-      for (int k = 0; k < K_ITER_INNER; k++) {
-        if (threadIdx.x % 4 < 2) {
-          meta[k] =
-              load_smem_swizzle<std::remove_pointer_t<decltype(smem_meta)>,
-                                CU_TENSOR_MAP_SWIZZLE_32B>(
-                  smem_meta, threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
+      for (int s = 0; s < kNumInnerStages; s++) {
+        full_barriers[s]->wait(k_iter & 1);
+
+        // Load sparse matrix metadata
+        uint32_t meta[NUM_MMA] = {};
+#pragma unroll
+        for (int k = 0; k < NUM_MMA; k++) {
+          if (threadIdx.x % 4 < 2) {
+            meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+                smem_meta[s], threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
+          }
         }
-      }
 
-      // MMA
+        // MMA
 #pragma unroll
-      for (int i = 0; i < Config::kNumAccum / 2; i++) {
-        warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
-      }
-      warpgroup_arrive();
+        for (int i = 0; i < Config::kNumAccum / 2; i++) {
+          warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+        }
+        warpgroup_arrive();
 #pragma unroll
-      for (int k = 0; k < K_HALF; k++) {
-        auto desc_a = make_smem_desc(smem_a + k * Config::MMA_K / 2, 1);
-        auto desc_b1 = make_smem_desc(smem_b1 + k * Config::MMA_K, 1);
-        wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
-      }
+        for (int k = 0; k < NUM_MMA_HALF; k++) {
+          auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+          auto desc_b1 = make_smem_desc(smem_b1[s] + k * Config::MMA_K, 1);
+          wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
+        }
 #pragma unroll
-      for (int k = K_HALF; k < K_ITER_INNER; k++) {
-        auto desc_a = make_smem_desc(smem_a + k * Config::MMA_K / 2, 1);
-        auto desc_b2 =
-            make_smem_desc(smem_b2 + (k - K_HALF) * Config::MMA_K, 1);
-        wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
-      }
-      warpgroup_commit_batch();
+        for (int k = NUM_MMA_HALF; k < NUM_MMA; k++) {
+          auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+          auto desc_b2 = make_smem_desc(
+              smem_b2[s] + (k - NUM_MMA_HALF) * Config::MMA_K, 1);
+          wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
+        }
+        warpgroup_commit_batch();
 #pragma unroll
-      for (int i = 0; i < Config::kNumAccum / 2; i++) {
-        warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
-      }
-      warpgroup_wait<0>();
+        for (int i = 0; i < Config::kNumAccum / 2; i++) {
+          warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+        }
+        warpgroup_wait<0>();
 
-      empty_barrier_arrive();
+        empty_barrier_arrive(s);
+      }
     }
 
     // Write back to shared memory using STSM
@@ -219,6 +280,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
           smem_d + (warp_idx * 16 + lane_idx % 16) * Config::BLOCK_N +
               Config::kNumAccum / 8 * 16);
     }
+
     cute::tma_store_fence();
     cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
 
@@ -234,10 +296,11 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   }
 }
 
-template <uint32_t m, uint32_t n, uint32_t k, uint32_t kNumTMAMulticast>
+template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
+          uint32_t multicast>
 __host__ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
                      half* output_gpu) {
-  using Config = WGSpMMConfig<m, n, k, n, kNumTMAMulticast>;
+  using Config = WGSpMMConfig<m, n, k, N, stages, multicast>;
 
   // tensor map
   auto tma_meta_desc = make_2d_tma_desc(
@@ -271,7 +334,7 @@ __host__ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
   // NOTES: `>= 4` cluster size will cause performance degradation
   cudaLaunchAttribute attr;
   attr.id = cudaLaunchAttributeClusterDimension;
-  attr.val.clusterDim = {kNumTMAMulticast, 1, 1};
+  attr.val.clusterDim = {multicast, 1, 1};
   config.attrs = &attr;
   config.numAttrs = 1;
 

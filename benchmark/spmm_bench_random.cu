@@ -12,15 +12,20 @@
 #include <cstring>
 #include <random>
 
-static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
-  std::vector<int> dims = {2 * 4096};
-  std::vector<float> sparsities = {.5f};
+constexpr int m = 4096 * 2;
+constexpr int k = 4096 * 2;
+constexpr int n = 64;
 
-  for (const auto& d : dims) {
-    for (const auto& s : sparsities) {
-      b->Args({d, d, 64, static_cast<int>(d * d * (1 - s))});
-    }
-  }
+static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
+  // std::vector<int> dims = {7168};
+  // std::vector<float> sparsities = {.7f, .8f, .9f};
+
+  // for (const auto& d : dims) {
+  //   for (const auto& s : sparsities) {
+  //     b->Args({d, d, 32, static_cast<int>(d * d * (1 - s))});
+  //   }
+  // }
+  b->Args({m, k, n, static_cast<int>(m * k * (1 - .5))});
 }
 
 static void ReportFlops(benchmark::State& state) {
@@ -146,7 +151,7 @@ static void BM_SpMM_FlashLLM(benchmark::State& state) {
   SPC::Matrix dense_matrix(k, n, generator);
   SPC::Matrix output_matrix(m, n, generator);
 
-  FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 5);
+  FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 7);
 
   for (auto _ : state) {
     GpuTimer timer;
@@ -187,11 +192,6 @@ static void BM_SpMM_Cublas(benchmark::State& state) {
 }
 
 static void BM_SpMM_WGSpMM(benchmark::State& state) {
-  const int m = state.range(0);
-  const int k = state.range(1);
-  const int n = state.range(2);
-  const int nnz = state.range(3);
-
   std::mt19937 generator(std::random_device{}());
   SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
                                   generator, SPC::IDENTITY, 0);
@@ -211,8 +211,8 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<4096, 64, 4096, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-                              dense_gpu, output_gpu);
+    wgspmm<m, n, k, n, 4, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                             dense_gpu, output_gpu);
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);

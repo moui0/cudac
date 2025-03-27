@@ -13,6 +13,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <cstring>
+#include <random>
 
 using ::testing::NanSensitiveFloatNear;
 using ::testing::Pointwise;
@@ -145,7 +146,7 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+  wgspmm<m, n, k, 64, 4, 2>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
                      dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
