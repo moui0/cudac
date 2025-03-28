@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cute/arch/copy_sm90_desc.hpp>
 #include "spmm/wgspmm/mma_utils.h"
+#include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
 #include "utils/basic_utils.h"
 
@@ -165,6 +166,12 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     }
   };
 
+  // Block scheduler
+  uint32_t m_block_idx = blockIdx.x, n_block_idx = blockIdx.y;
+  auto scheduler = Scheduler<Config::SHAPE_M, Config::BLOCK_M, Config::BLOCK_N,
+                             Config::kNumTMAMulticast>(Config::SHAPE_N);
+  scheduler.get_swizzled_block_idx(m_block_idx, n_block_idx);
+
   if (threadIdx.x >= Config::kNumComputeThreads) {
     // TMA warpgroup
     if (threadIdx.x == Config::kNumComputeThreads) {
@@ -187,18 +194,18 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
           tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(&full_barrier),
                    smem_meta[s], k_block_idx * Config::BLOCK_K / 16,
-                   blockIdx.x * Config::BLOCK_M / 2);
+                   m_block_idx * Config::BLOCK_M / 2);
           tma_copy(&tensor_map_a, reinterpret_cast<uint64_t*>(&full_barrier),
                    smem_a[s], k_block_idx * Config::BLOCK_K_HALF,
-                   blockIdx.x * Config::BLOCK_M);
+                   m_block_idx * Config::BLOCK_M);
           tma_copy<Config::kNumTMAMulticast>(
               &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
               smem_b1[s], k_block_idx * Config::BLOCK_K,
-              blockIdx.y * Config::BLOCK_N);
+              n_block_idx * Config::BLOCK_N);
           tma_copy<Config::kNumTMAMulticast>(
               &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
               smem_b2[s], k_block_idx * Config::BLOCK_K + Config::BLOCK_K_HALF,
-              blockIdx.y * Config::BLOCK_N);
+              n_block_idx * Config::BLOCK_N);
 
           full_barrier.arrive_and_expect_tx(Config::SMEM_META_SIZE_PER_STAGE +
                                             Config::SMEM_A_SIZE_PER_STAGE +
@@ -331,8 +338,8 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     // Use TMA store to write back to global memory
     if (threadIdx.x == 0) {
       cute::SM90_TMA_STORE_2D::copy(&tensor_map_d, smem_d,
-                                    blockIdx.y * Config::BLOCK_N,
-                                    blockIdx.x * Config::BLOCK_M);
+                                    n_block_idx * Config::BLOCK_N,
+                                    m_block_idx * Config::BLOCK_M);
       cute::tma_store_arrive();
       cute::tma_store_wait<0>();
     }
@@ -343,7 +350,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast>
 void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
-                     half* output_gpu) {
+            half* output_gpu) {
   using Config = WGSpMMConfig<m, n, k, N, stages, multicast>;
 
   // tensor map
