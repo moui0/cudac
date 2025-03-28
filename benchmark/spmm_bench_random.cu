@@ -12,7 +12,7 @@
 #include <cstring>
 #include <random>
 
-constexpr int m = 4096 * 2;
+constexpr int m = 16896;
 constexpr int k = 4096 * 2;
 constexpr int n = 64;
 
@@ -211,7 +211,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<m, n, k, n, 4, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+    wgspmm<m, n, k, n, 3, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
                              dense_gpu, output_gpu);
 
     timer.stop();
@@ -224,11 +224,11 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
   delete[] dense;
 }
 
-BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_WGSpMM)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();

@@ -32,7 +32,8 @@ struct WGSpMMConfig {
   static constexpr uint32_t kNumTMAMulticast = multicast;
 
   static constexpr uint32_t kFullKOfAllStages = kNumStages * BLOCK_K;
-  static constexpr uint32_t kNumIterations = SHAPE_K / kFullKOfAllStages;
+  static constexpr uint32_t kNumIterations =
+      ceil_div(SHAPE_K, kFullKOfAllStages);
   static constexpr uint32_t kNumAccum = BLOCK_M * BLOCK_N / 128;
 
   static constexpr uint32_t SMEM_META_SIZE_PER_STAGE =
@@ -68,8 +69,7 @@ struct WGSpMMConfig {
   static_assert(SHAPE_N % 8 == 0);
   static_assert(SHAPE_M >= BLOCK_M && SHAPE_M % BLOCK_M == 0);
   static_assert(SHAPE_N >= BLOCK_N && SHAPE_N % BLOCK_N == 0);
-  static_assert(SHAPE_K >= kFullKOfAllStages &&
-                SHAPE_K % kFullKOfAllStages == 0);
+  static_assert(SHAPE_K >= BLOCK_K && SHAPE_K % BLOCK_K == 0);
   static_assert(SHAPE_M % (BLOCK_M * kNumTMAMulticast) == 0 &&
                 GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
 };
@@ -149,12 +149,35 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   }
   (Config::kNumTMAMulticast > 1) ? cute::cluster_sync() : __syncthreads();
 
+  // For pipeline unrolling
+  struct DivisibleK {};
+  struct NotDivisibleK {};
+  auto launch_k_iterations = [](const auto& func) {
+    if constexpr (Config::SHAPE_K % Config::kFullKOfAllStages == 0) {
+      // #pragma unroll
+      for (int k_iter = 0; k_iter < Config::kNumIterations; ++k_iter)
+        func(k_iter, DivisibleK{});
+    } else {
+      // #pragma unroll
+      for (int k_iter = 0; k_iter < Config::kNumIterations - 1; ++k_iter)
+        func(k_iter, DivisibleK{});
+      func(Config::kNumIterations - 1, NotDivisibleK{});
+    }
+  };
+
   if (threadIdx.x >= Config::kNumComputeThreads) {
     // TMA warpgroup
     if (threadIdx.x == Config::kNumComputeThreads) {
-#pragma unroll
-      for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
-        constexpr int kNumInnerStages = Config::kNumStages;
+      launch_k_iterations([&](int k_iter, auto type) {
+        constexpr bool kHasDivisibleStages =
+            std::is_same_v<decltype(type), DivisibleK>;
+        constexpr int kNumInnerStages =
+            kHasDivisibleStages
+                ? Config::kNumStages
+                : (Config::SHAPE_K % Config::kFullKOfAllStages) /
+                      Config::BLOCK_K;
+        static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
+
 #pragma unroll
         for (uint32_t s = 0; s < kNumInnerStages; s++) {
           empty_barriers[s]->wait((k_iter + 1) & 1);
@@ -181,12 +204,20 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
                                             Config::SMEM_A_SIZE_PER_STAGE +
                                             Config::SMEM_B_SIZE_PER_STAGE);
         }
-        // To safely deconstruct distributed shared barriers, we need another round of empty waits
-        if constexpr (Config::kNumTMAMulticast > 1) {
+
+        // Wait unaligned cases
 #pragma unroll
-          for (uint32_t s = 0; s < Config::kNumStages; s++) {
-            empty_barriers[s]->wait(1);
-          }
+        for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
+          empty_barriers[s]->wait((k_iter + 1) & 1);
+          full_barriers[s]->arrive();
+        }
+      });
+
+      // To safely deconstruct distributed shared barriers, we need another round of empty waits
+      if constexpr (Config::kNumTMAMulticast > 1) {
+#pragma unroll
+        for (uint32_t s = 0; s < Config::kNumStages; s++) {
+          empty_barriers[s]->wait(1);
         }
       }
     }
@@ -209,9 +240,15 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
       }
     };
 
-#pragma unroll
-    for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
-      constexpr int kNumInnerStages = Config::kNumStages;
+    launch_k_iterations([&](int k_iter, auto type) {
+      constexpr bool kHasDivisibleStages =
+          std::is_same_v<decltype(type), DivisibleK>;
+      constexpr int kNumInnerStages =
+          kHasDivisibleStages
+              ? Config::kNumStages
+              : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
+      static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
+
       constexpr int NUM_MMA = Config::BLOCK_K / Config::MMA_K;
       constexpr int NUM_MMA_HALF = NUM_MMA / 2;
 
@@ -257,7 +294,14 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
         empty_barrier_arrive(s);
       }
-    }
+
+// Wait unaligned cases
+#pragma unroll
+      for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
+        full_barriers[s]->wait(k_iter & 1);
+        empty_barrier_arrive(s);
+      }
+    });
 
     // Write back to shared memory using STSM
     static_assert(Config::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
@@ -298,7 +342,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast>
-__host__ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
+void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
                      half* output_gpu) {
   using Config = WGSpMMConfig<m, n, k, N, stages, multicast>;
 
