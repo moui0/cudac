@@ -5,17 +5,24 @@
 #include "utils/matrix_utils.h"
 
 constexpr int m = 64;
-constexpr int n = 64;
+constexpr int n = 8;
 constexpr int k = 128;
 
 int main() {
   std::mt19937 generator(0);
   std::uniform_real_distribution<float> dist(-1, 1);
-  SPC::SparseMatrix sparse_matrix(m, k, static_cast<int>(m * k * .5),
-                                  SPC::STRUCTURED_2_4, generator, SPC::IDENTITY,
+  SPC::SparseMatrix sparse_matrix(m, k, static_cast<int>(m * k * .3),
+                                  SPC::RANDOM_UNIFORM, generator, SPC::IDENTITY,
                                   0);
   SPC::Matrix sparse_matrix_dense_form(sparse_matrix);
-  sparse_matrix.Partation_Tensor();
+  printf("a: (host, dense)\n");
+  for (int i = 0; i < m; i++) {
+    for (int j = 0; j < k; j++) {
+      printf("%f ", sparse_matrix_dense_form.Values()[i * k + j]);
+    }
+    puts("");
+  }
+  sparse_matrix.Preprocess();
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
 
   half* dense = new half[k * n];
@@ -48,13 +55,14 @@ int main() {
     puts("");
   }
   printf("\n");
-  printf("a: (host, dense)\n");
+  printf("a: (reserve)\n");
   for (int i = 0; i < m; i++) {
-    for (int j = 0; j < k; j++) {
-      printf("%f ", sparse_matrix_dense_form.Values()[i * k + j]);
+    for (int j = 0; j < k / 4; j++) {
+      printf("%x ", sparse_matrix.reserve[i * k / 4 + j]);
     }
     puts("");
   }
+
   printf("\n");
   printf("b: (host)\n");
   for (int i = 0; i < n * k; i++) {
@@ -70,8 +78,8 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 64, 1, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-                     dense_gpu, output_gpu);
+  wgspmm<m, n, k, 8, 1, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
+                            sparse_matrix_gpu.values, dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,

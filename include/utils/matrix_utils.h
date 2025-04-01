@@ -63,6 +63,7 @@ enum ElementDistribution {
   // exactly the same number of non-zero weights.
   PERFECT_UNIFORM = 1,
   STRUCTURED_2_4 = 2,
+  STRUCTURED_4_8 = 3,
 };
 
 enum FileType {
@@ -137,6 +138,7 @@ public:
 
     if (values) delete [] values;
     if (meta) delete [] meta;
+    if (reserve) delete [] reserve;
   }
 
   void InterLD(int BLOCK);
@@ -175,8 +177,7 @@ public:
   void RowDivide2Segment_Nopadding(int SegmentLength, int vectorLen,
                                    int KBLOCK);
   
-  void Partation_Tensor(int block_m=64, int block_k=128, int M=64, int K=32, int reserve = 2);
-  uint32_t reserve_addr2offset(int addr);
+  void Preprocess(int block_m=64, int block_k=128, int M=64, int K=32);
 
   ElementDistribution WeightDistribution() const {
     return weight_distribution_;
@@ -199,6 +200,7 @@ public:
   int compressed_len = 0;
   float *values = nullptr;
   uint32_t *meta = nullptr;
+  uint16_t *reserve = nullptr;
 
 protected:
   SparseMatrix()
@@ -284,6 +286,7 @@ public:
     }
     if (values != nullptr) CUDA_CALL(cudaFree(values));
     if (meta != nullptr) CUDA_CALL(cudaFree(meta));
+    if (reserve != nullptr) CUDA_CALL(cudaFree(reserve));
   }
 
   CudaSparseMatrix(const CudaSparseMatrix &) = delete;
@@ -337,6 +340,7 @@ public:
   int compressed_len = 0;
   half *values = nullptr;
   uint32_t *meta = nullptr;
+  uint16_t *reserve = nullptr;
 
 protected:
   CudaSparseMatrix()
