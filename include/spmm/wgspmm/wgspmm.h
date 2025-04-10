@@ -277,31 +277,31 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
         }
 
 // TODO use mma instead
-// MMA
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum / 2; i++) {
-          warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
-        }
-        warpgroup_arrive();
-#pragma unroll
-        for (int k = 0; k < NUM_MMA_HALF; k++) {
-          auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
-          auto desc_b1 = make_smem_desc(smem_b1[s] + k * Config::MMA_K, 1);
-          wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
-        }
-#pragma unroll
-        for (int k = NUM_MMA_HALF; k < NUM_MMA; k++) {
-          auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
-          auto desc_b2 = make_smem_desc(
-              smem_b2[s] + (k - NUM_MMA_HALF) * Config::MMA_K, 1);
-          wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
-        }
-        warpgroup_commit_batch();
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum / 2; i++) {
-          warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
-        }
-        warpgroup_wait<0>();
+// // MMA
+// #pragma unroll
+//         for (int i = 0; i < Config::kNumAccum / 2; i++) {
+//           warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+//         }
+//         warpgroup_arrive();
+// #pragma unroll
+//         for (int k = 0; k < NUM_MMA_HALF; k++) {
+//           auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+//           auto desc_b1 = make_smem_desc(smem_b1[s] + k * Config::MMA_K, 1);
+//           wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
+//         }
+// #pragma unroll
+//         for (int k = NUM_MMA_HALF; k < NUM_MMA; k++) {
+//           auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+//           auto desc_b2 = make_smem_desc(
+//               smem_b2[s] + (k - NUM_MMA_HALF) * Config::MMA_K, 1);
+//           wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
+//         }
+//         warpgroup_commit_batch();
+// #pragma unroll
+//         for (int i = 0; i < Config::kNumAccum / 2; i++) {
+//           warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+//         }
+//         warpgroup_wait<0>();
 
         empty_barrier_arrive(s);
       }
