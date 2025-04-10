@@ -2,6 +2,7 @@
 #include "spmm/_cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
 #include "spmm/rode/rode.h"
+#include "spmm/spinfer/SpMM_API.cuh"
 #include "spmm/sputnik/sputnik.h"
 #include "spmm/wgspmm/wgspmm.h"
 #include "timer.h"
@@ -12,7 +13,7 @@
 #include <cstring>
 #include <random>
 
-constexpr int m = 16896;
+constexpr int m = 28 * 1024;
 constexpr int k = 4096 * 2;
 constexpr int n = 64;
 
@@ -165,6 +166,32 @@ static void BM_SpMM_FlashLLM(benchmark::State& state) {
   ReportFlops(state);
 }
 
+static void BM_SpMM_SpInfer(benchmark::State& state) {
+  const int m = state.range(0);
+  const int k = state.range(1);
+  const int n = state.range(2);
+  const int nnz = state.range(3);
+
+  std::mt19937 generator(std::random_device{}());
+  SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator,
+                                  SPC::IDENTITY, 0);
+  SPC::Matrix dense_matrix(k, n, generator);
+  SPC::Matrix output_matrix(m, n, generator);
+
+  SpInfer spinfer(sparse_matrix, dense_matrix, output_matrix, 4);
+
+  for (auto _ : state) {
+    GpuTimer timer;
+    timer.start();
+
+    spinfer.run();
+
+    timer.stop();
+    state.SetIterationTime(timer.elapsed_ms() / 1000);
+  }
+  ReportFlops(state);
+}
+
 static void BM_SpMM_Cublas(benchmark::State& state) {
   const int m = state.range(0);
   const int k = state.range(1);
@@ -211,7 +238,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<m, n, k, 8, 3, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
+    wgspmm<m, n, k, n, 3, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
                              sparse_matrix_gpu.values, dense_gpu, output_gpu);
 
     timer.stop();
@@ -228,6 +255,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
 // BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
 // BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
 // BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_SpInfer)->Apply(BenchmarkArgs)->UseManualTime();
 // BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_WGSpMM)->Apply(BenchmarkArgs)->UseManualTime();
 
