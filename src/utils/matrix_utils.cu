@@ -355,7 +355,9 @@ void MakeSparseMatrixStructured(int rows, int columns,
       std::shuffle(index.begin(), index.end(), generator);
       std::sort(index.begin(), index.begin() + vec_nnz);
       for (int l = 0; l < vec_nnz; l++) {
-        values[k] = dist(generator);
+        do {
+          values[k] = dist(generator);
+        } while(values[k] < 1e-4);
         column_indices[k++] = j + index[l];
       }
     }
@@ -1380,48 +1382,21 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
     std::vector<uint16_t> _metas;
     std::vector<uint16_t> _reserves;
     for (int k_start = 0; k_start < columns_; k_start += block_k) {
-      std::vector<int> spare_idx, redundant_idx;
       std::unordered_map<int, int> spare_to_value_idx;
       for (int group_start = k_start; group_start < k_start + block_k; group_start += 16) {
         _metas.push_back(0);
         for (int vec_start = group_start; vec_start < group_start + 16; vec_start += 4) {
           int nnz = 0;
           for(int j = vec_start; j < vec_start + 4; j++) {
-            if (dense[j] != .0) {
-              if (nnz < 2) {
-                _metas.back() |= (j % 4) << (2 * (_values.size() % 2) + (vec_start - group_start));
-                _values.push_back(dense[j]);
-              } else {
-                redundant_idx.push_back(j);
-              }
-              nnz++;
-            } else if (j - vec_start - nnz >= 2) {
-              spare_idx.push_back(j);
-              spare_to_value_idx[j] = _values.size();
+            if (fabs(dense[j]) > 1e-4) {
               _metas.back() |= (j % 4) << (2 * (_values.size() % 2) + (vec_start - group_start));
-              _values.push_back(0);
+              _values.push_back(dense[j]);
+              nnz++;
             }
           }
+          CHECK(nnz <= 2);
         }
       }
-
-      // reserve
-      while (!spare_idx.empty() && !redundant_idx.empty()) {
-        auto idx = spare_to_value_idx[spare_idx.back()];
-        auto pos = spare_idx.back() % block_k;
-        auto act = redundant_idx.back() % block_k;
-        _reserves.push_back((idx % 2 << 14) | (pos << 7) | act);
-        _values[idx] = dense[redundant_idx.back()];
-        spare_idx.pop_back();
-        redundant_idx.pop_back();
-      }
-
-      if (_reserves.size() < ((k_start / block_k) + 1) * block_k / 4) {
-        _reserves.resize(((k_start / block_k) + 1) * block_k / 4, 0);
-      }
-
-      // TODO csr
-      CHECK(redundant_idx.empty());
     }
 
     // copy to field
@@ -1435,8 +1410,6 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
         meta[(i / 16 * 8 + i % 8) * columns_ / 16 + j] |= _metas[j] << 16;
       }
     }
-    CHECK(_reserves.size() == (columns_ / block_k) * block_k / 4);
-    memcpy(reserve + i * (columns_ / block_k) * block_k / 4, &_reserves[0], _reserves.size() * sizeof(uint16_t));
   }
 }
 

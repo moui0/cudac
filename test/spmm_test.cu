@@ -140,7 +140,7 @@ TEST_F(SpMMTest1, SpInfer) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::STRUCTURED_4_8,
+  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::STRUCTURED_2_4,
                                   generator, SPC::IDENTITY, 0);
   sparse_matrix.Preprocess();
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
@@ -159,8 +159,8 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 8, 1, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
-                            sparse_matrix_gpu.values, dense_gpu, output_gpu);
+  wgspmm<m, n, k, 8, 1, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                           dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));
