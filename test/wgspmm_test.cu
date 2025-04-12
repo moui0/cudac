@@ -4,14 +4,14 @@
 #include "utils/basic_utils.h"
 #include "utils/matrix_utils.h"
 
-constexpr int m = 64;
-constexpr int n = 8;
+constexpr int m = 128;
+constexpr int n = 64;
 constexpr int k = 128;
 
 int main() {
   std::mt19937 generator(0);
   std::uniform_real_distribution<float> dist(-1, 1);
-  SPC::SparseMatrix sparse_matrix(m, k, static_cast<int>(m * k * .3),
+  SPC::SparseMatrix sparse_matrix(m, k, static_cast<int>(m * k * .5),
                                   SPC::RANDOM_UNIFORM, generator, SPC::IDENTITY,
                                   0);
   SPC::Matrix sparse_matrix_dense_form(sparse_matrix);
@@ -55,18 +55,24 @@ int main() {
     puts("");
   }
   printf("\n");
-  printf("a: (reserve)\n");
+  printf("a: (row)\n");
   for (int i = 0; i < m; i++) {
-    for (int j = 0; j < k / 4; j++) {
-      printf("%x ", sparse_matrix.reserve[i * k / 4 + j]);
-    }
-    puts("");
+    printf("%d ", sparse_matrix.row[i]);
   }
+  printf("\n");
+  printf("a: (col_val)\n");
+  for (int i = 0; i < m; i++) {
+    printf("%x ", sparse_matrix.col_val[i]);
+  }
+  printf("\n");
 
   printf("\n");
   printf("b: (host)\n");
-  for (int i = 0; i < n * k; i++) {
-    printf("%f ", __half2float(dense[i]));
+  for (int i = 0; i < k; i++) {
+    for (int j = 0; j < n; j++) {
+      printf("%f ", __half2float(dense[i * n + j]));
+    }
+    printf("\n");
   }
   printf("\n");
 
@@ -78,8 +84,10 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 8, 1, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
-                            sparse_matrix_gpu.values, dense_gpu, output_gpu);
+  wgspmm<m, n, k, 64, 1, 1>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
+                           sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
+                           sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                           dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,

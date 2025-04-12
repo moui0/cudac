@@ -139,6 +139,8 @@ public:
     if (values) delete [] values;
     if (meta) delete [] meta;
     if (reserve) delete [] reserve;
+    if (row) delete [] row;
+    if (col_val) delete [] col_val;
   }
 
   void InterLD(int BLOCK);
@@ -197,10 +199,14 @@ public:
   int *seg_row_indices_residue = nullptr;
   int n_segs_residue = 0;
 
+  int num_blocks = 0;
   int compressed_len = 0;
   float *values = nullptr;
   uint32_t *meta = nullptr;
   uint16_t *reserve = nullptr;
+  int nnz_max = 0;
+  uint16_t *row = nullptr;
+  uint32_t *col_val = nullptr;
 
 protected:
   SparseMatrix()
@@ -287,6 +293,8 @@ public:
     if (values != nullptr) CUDA_CALL(cudaFree(values));
     if (meta != nullptr) CUDA_CALL(cudaFree(meta));
     if (reserve != nullptr) CUDA_CALL(cudaFree(reserve));
+    if (row != nullptr) CUDA_CALL(cudaFree(row));
+    if (col_val != nullptr) CUDA_CALL(cudaFree(col_val));
   }
 
   CudaSparseMatrix(const CudaSparseMatrix &) = delete;
@@ -337,10 +345,14 @@ public:
   int *seg_row_indices_residue = nullptr;
   int n_segs_residue;
 
+  int num_blocks = 0;
   int compressed_len = 0;
   half *values = nullptr;
   uint32_t *meta = nullptr;
   uint16_t *reserve = nullptr;
+  int nnz_max = 0;
+  uint16_t *row = nullptr;
+  uint32_t *col_val = nullptr;
 
 protected:
   CudaSparseMatrix()

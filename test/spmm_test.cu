@@ -23,7 +23,7 @@ template <int m, int k, int n, int nnz>
 class SpMMTest : public ::testing::Test {
  protected:
   SpMMTest()
-      : generator(std::random_device{}()),
+      : generator(0),
         sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator, SPC::SORTED,
                       0),
         dense_matrix(k, n, generator),
@@ -47,7 +47,7 @@ class SpMMTest : public ::testing::Test {
 
 constexpr int m = 1024;
 constexpr int k = 1024;
-constexpr int n = 256;
+constexpr int n = 64;
 constexpr int nnz = static_cast<int>(m * k * 0.25);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
@@ -140,7 +140,7 @@ TEST_F(SpMMTest1, SpInfer) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::STRUCTURED_4_8,
+  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .3), SPC::RANDOM_UNIFORM,
                                   generator, SPC::IDENTITY, 0);
   sparse_matrix.Preprocess();
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
@@ -151,7 +151,6 @@ TEST_F(SpMMTest1, WGSpMM) {
   SPC::CudaMatrix<float> output_matrix_gpu_ref(output_matrix);
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
 
-  dense_matrix.Transpose();
   auto dense = SPC::float2half(dense_matrix.Values(), n * k);
   half *dense_gpu, *output_gpu, *output = new half[m * n];
   CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
@@ -159,8 +158,10 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 8, 1, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
-                            sparse_matrix_gpu.values, dense_gpu, output_gpu);
+  wgspmm<m, n, k, n, 1, 1>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
+                           sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
+                           sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+                           dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));

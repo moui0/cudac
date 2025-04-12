@@ -724,6 +724,13 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     CUDA_CALL(cudaMalloc(&reserve, rows_ * (columns_ / 128) * 128 / 4 * sizeof(uint16_t)));
     CUDA_CALL(cudaMemcpy(reserve, sparse_matrix.reserve, rows_ * (columns_ / 128) * 128 / 4 * sizeof(uint16_t), cudaMemcpyHostToDevice));
   }
+  nnz_max = sparse_matrix.nnz_max;
+  if (nnz_max > 0) {
+    CUDA_CALL(cudaMalloc(&row, sparse_matrix.num_blocks * 64 * sizeof(uint16_t)));
+    CUDA_CALL(cudaMalloc(&col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t)));
+    CUDA_CALL(cudaMemcpy(row, sparse_matrix.row, sparse_matrix.num_blocks * 64 * sizeof(uint16_t), cudaMemcpyHostToDevice));
+    CUDA_CALL(cudaMemcpy(col_val, sparse_matrix.col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t), cudaMemcpyHostToDevice));
+  }
 }
 
 Matrix::Matrix(int rows, int columns, std::mt19937 &generator) {
@@ -1362,12 +1369,15 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
   CHECK(rows_ / block_m * block_m == rows_);
   CHECK(columns_ / block_k * block_k == columns_);
 
-  compressed_len = (rows_ / block_m) * (columns_ / block_k) * block_m * block_k / 2;
+  num_blocks = (rows_ / block_m) * (columns_ / block_k);
+  compressed_len = num_blocks * block_m * block_k / 2;
   values = new float[compressed_len];
   meta = new uint32_t[compressed_len / 16];
   reserve = new uint16_t[rows_ * (columns_ / block_k) * block_k / 4];
   memset(reserve, 0, sizeof(uint16_t) * (rows_ * (columns_ / block_k) * block_k / 4));
 
+  std::vector<std::vector<uint16_t>> _row(num_blocks);
+  std::vector<std::vector<uint32_t>> _col_val(num_blocks);
   for (int i = 0; i < rows_; i++) {
     std::vector<float> dense(columns_);
     auto start = row_offsets_[i];
@@ -1379,6 +1389,7 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
     std::vector<float> _values;
     std::vector<uint16_t> _metas;
     std::vector<uint16_t> _reserves;
+
     for (int k_start = 0; k_start < columns_; k_start += block_k) {
       std::vector<int> spare_idx, redundant_idx;
       std::unordered_map<int, int> spare_to_value_idx;
@@ -1387,7 +1398,7 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
         for (int vec_start = group_start; vec_start < group_start + 16; vec_start += 4) {
           int nnz = 0;
           for(int j = vec_start; j < vec_start + 4; j++) {
-            if (dense[j] != .0) {
+            if (fabs(dense[j]) > 1e-4) {
               if (nnz < 2) {
                 _metas.back() |= (j % 4) << (2 * (_values.size() % 2) + (vec_start - group_start));
                 _values.push_back(dense[j]);
@@ -1405,23 +1416,27 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
         }
       }
 
-      // reserve
-      while (!spare_idx.empty() && !redundant_idx.empty()) {
-        auto idx = spare_to_value_idx[spare_idx.back()];
-        auto pos = spare_idx.back() % block_k;
-        auto act = redundant_idx.back() % block_k;
-        _reserves.push_back((idx % 2 << 14) | (pos << 7) | act);
-        _values[idx] = dense[redundant_idx.back()];
-        spare_idx.pop_back();
-        redundant_idx.pop_back();
-      }
+      // // reserve
+      // while (!spare_idx.empty() && !redundant_idx.empty()) {
+      //   auto idx = spare_to_value_idx[spare_idx.back()];
+      //   auto pos = spare_idx.back() % block_k;
+      //   auto act = redundant_idx.back() % block_k;
+      //   _reserves.push_back((idx % 2 << 14) | (pos << 7) | act);
+      //   _values[idx] = dense[redundant_idx.back()];
+      //   spare_idx.pop_back();
+      //   redundant_idx.pop_back();
+      // }
 
-      if (_reserves.size() < ((k_start / block_k) + 1) * block_k / 4) {
-        _reserves.resize(((k_start / block_k) + 1) * block_k / 4, 0);
-      }
+      // if (_reserves.size() < ((k_start / block_k) + 1) * block_k / 4) {
+      //   _reserves.resize(((k_start / block_k) + 1) * block_k / 4, 0);
+      // }
 
-      // TODO csr
-      CHECK(redundant_idx.empty());
+      // csr
+      auto block_idx = i / block_m * (columns_ / block_k) + k_start / block_k;
+      _row[block_idx].push_back((_row[block_idx].empty() ? 0 : _row[block_idx].back()) + redundant_idx.size());
+      for (auto idx: redundant_idx) {
+        _col_val[block_idx].push_back((idx % block_k << 16) | __half_raw(__float2half(dense[idx])).x);
+      }
     }
 
     // copy to field
@@ -1435,8 +1450,25 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
         meta[(i / 16 * 8 + i % 8) * columns_ / 16 + j] |= _metas[j] << 16;
       }
     }
-    CHECK(_reserves.size() == (columns_ / block_k) * block_k / 4);
-    memcpy(reserve + i * (columns_ / block_k) * block_k / 4, &_reserves[0], _reserves.size() * sizeof(uint16_t));
+    // CHECK(_reserves.size() == (columns_ / block_k) * block_k / 4);
+    // memcpy(reserve + i * (columns_ / block_k) * block_k / 4, &_reserves[0], _reserves.size() * sizeof(uint16_t));
+  }
+
+  nnz_max = 0;
+  for (int i = 0; i < num_blocks; i++) {
+    nnz_max = std::max(nnz_max, int(_col_val[i].size()));
+  }
+  nnz_max = (nnz_max + 3) / 4 * 4;
+  row = new uint16_t[num_blocks * block_m];
+  col_val = new uint32_t[num_blocks * nnz_max];
+  for (int i = 0; i < num_blocks; i++) {
+    CHECK(_row[i].size() == block_m);
+    CHECK(_row[i].back() == _col_val[i].size());
+    if (_col_val[i].size() < nnz_max) {
+      _col_val[i].resize(nnz_max, 0);
+    }
+    memcpy(row + i * block_m, _row[i].data(), sizeof(uint16_t) * block_m);
+    memcpy(col_val + i * nnz_max, _col_val[i].data(), sizeof(uint32_t) * nnz_max);
   }
 }
 

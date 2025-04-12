@@ -220,9 +220,10 @@ static void BM_SpMM_Cublas(benchmark::State& state) {
 
 static void BM_SpMM_WGSpMM(benchmark::State& state) {
   std::mt19937 generator(std::random_device{}());
-  SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_4_8,
+  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .3), SPC::RANDOM_UNIFORM,
                                   generator, SPC::IDENTITY, 0);
   sparse_matrix.Preprocess();
+  printf("%d\n", sparse_matrix.nnz_max);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::Matrix dense_matrix(k, n, generator);
   SPC::Matrix output_matrix(m, n, generator);
@@ -238,7 +239,9 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<m, n, k, n, 3, 1>(sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
+    wgspmm<m, n, k, n, 3, 1>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
+                             sparse_matrix_gpu.col_val,
+                             sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
                              sparse_matrix_gpu.values, dense_gpu, output_gpu);
 
     timer.stop();

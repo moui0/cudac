@@ -5,6 +5,7 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 #include <cute/arch/mma_sm90.hpp>
+#include <cute/arch/mma_sm90_gmma.hpp>
 #include <cute/layout.hpp>
 #include <cute/numeric/complex.hpp>
 #include <cute/numeric/numeric_types.hpp>
@@ -12,12 +13,14 @@
 template <typename Config>
 __device__ __forceinline__ void wgmma(uint64_t const& desc_a,
                                       uint64_t const& desc_b, half* _d,
-                                      bool scale_d, uint32_t sp_meta) {
+                                      uint32_t sp_meta) {
   using MNK = cute::Shape<typename cute::C<Config::MMA_M>::type,
                           typename cute::C<Config::MMA_N>::type,
                           typename cute::C<Config::MMA_K>::type>;
-  using WGMMA = decltype(cute::SM90::GMMA::ss_op_selector_sparse<
-                         cute::half_t, cute::half_t, cute::half_t, MNK>());
+  using WGMMA =
+      decltype(cute::SM90::GMMA::ss_op_selector_sparse<
+               cute::half_t, cute::half_t, cute::half_t, MNK,
+               cute::SM90::GMMA::Major::K, cute::SM90::GMMA::Major::MN>());
   auto d = reinterpret_cast<uint32_t*>(_d);
   if constexpr (Config::MMA_N == 8) {
     WGMMA::fma(desc_a, desc_b, d[0], d[1], sp_meta);
