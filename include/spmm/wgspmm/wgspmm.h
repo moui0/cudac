@@ -121,7 +121,7 @@ __global__ void wgspmm(
   Barrier* full_barriers[Config::kNumStages];
   Barrier* empty_barriers[Config::kNumStages];
   uint32_t* smem_colval[Config::kNumStages];
-  cuda::barrier<cuda::thread_scope_block>* csr_barriers[Config::kNumStages];
+  uint16_t* smem_row[Config::kNumStages];
 
   // Fill shared memory pointers
 #pragma unroll
@@ -140,6 +140,10 @@ __global__ void wgspmm(
     //     i * Config::SMEM_RESERVE_SIZE_PER_STAGE);
     smem_colval[i] = reinterpret_cast<uint32_t*>(
         smem_buffer + Config::SMEM_SIZE + i * nnz_max * sizeof(uint32_t));
+    smem_row[i] = reinterpret_cast<uint16_t*>(
+        smem_buffer + Config::SMEM_SIZE +
+        Config::kNumStages * nnz_max * sizeof(uint32_t) +
+        i * Config::BLOCK_M * sizeof(uint16_t));
   }
 
   // Fill barriers
@@ -150,11 +154,6 @@ __global__ void wgspmm(
   for (int i = 0; i < Config::kNumStages; i++) {
     full_barriers[i] = barrier + i;
     empty_barriers[i] = barrier + Config::kNumStages + i;
-    csr_barriers[i] =
-        reinterpret_cast<cuda::barrier<cuda::thread_scope_block>*>(
-            smem_buffer + Config::SMEM_SIZE +
-            Config::kNumStages * nnz_max * sizeof(uint32_t) +
-            i * sizeof(cuda::barrier<cuda::thread_scope_block>));
   }
 
   // Initialize barriers
@@ -165,7 +164,6 @@ __global__ void wgspmm(
       full_barriers[i]->init(1);
       empty_barriers[i]->init(Config::kNumTMAMulticast *
                               Config::kNumComputeThreads / 32);
-      init(csr_barriers[i], Config::kNumComputeThreads + 1);
     }
     cutlass::arch::fence_view_async_shared();
     (Config::kNumTMAMulticast > 1) ? cutlass::arch::fence_barrier_init()
@@ -217,9 +215,12 @@ __global__ void wgspmm(
 
           auto csr_idx =
               m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
-          cuda::memcpy_async(smem_colval[s], col_val + nnz_max * csr_idx,
-                             nnz_max * sizeof(uint32_t), *csr_barriers[s]);
-
+          cute::SM90_BULK_COPY_G2S::copy(
+              col_val + nnz_max * csr_idx, (uint64_t*)&full_barrier,
+              smem_colval[s], nnz_max * sizeof(uint32_t));
+          cute::SM90_BULK_COPY_G2S::copy(row + Config::BLOCK_M * csr_idx,
+                                         (uint64_t*)&full_barrier, smem_row[s],
+                                         Config::BLOCK_M * sizeof(uint16_t));
 
           tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(&full_barrier),
                    smem_meta[s], k_block_idx * Config::BLOCK_K / 16,
@@ -232,9 +233,9 @@ __global__ void wgspmm(
               smem_b[s], n_block_idx * Config::BLOCK_N,
               k_block_idx * Config::BLOCK_K);
 
-          csr_barriers[s]->arrive_and_wait();
           full_barrier.arrive_and_expect_tx(
               // Config::SMEM_RESERVE_SIZE_PER_STAGE +
+              nnz_max * sizeof(uint32_t) + Config::BLOCK_M * sizeof(uint16_t) +
               Config::SMEM_META_SIZE_PER_STAGE + Config::SMEM_A_SIZE_PER_STAGE +
               Config::SMEM_B_SIZE_PER_STAGE);
         }
@@ -242,7 +243,6 @@ __global__ void wgspmm(
         // Wait unaligned cases
 #pragma unroll
         for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
-          csr_barriers[s]->arrive_and_wait();
           empty_barriers[s]->wait((k_iter + 1) & 1);
           full_barriers[s]->arrive();
         }
@@ -288,14 +288,13 @@ __global__ void wgspmm(
 
 #pragma unroll
       for (int s = 0; s < kNumInnerStages; s++) {
-        csr_barriers[s]->arrive_and_wait();
         full_barriers[s]->wait(k_iter & 1);
 
         // csr
         int k_block_idx = k_iter * Config::kNumStages + s;
         auto csr_idx =
             m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
-        const uint16_t* _row = row + Config::BLOCK_M * csr_idx;
+        const uint16_t* _row = smem_row[s];
         auto _colval = smem_colval[s];
 #pragma unroll
         for (int i = 0; i < 2; i++) {
@@ -356,7 +355,6 @@ __global__ void wgspmm(
 // Wait unaligned cases
 #pragma unroll
       for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
-        csr_barriers[s]->arrive_and_wait();
         full_barriers[s]->wait(k_iter & 1);
         empty_barrier_arrive(s);
       }
@@ -425,10 +423,9 @@ void wgspmm(int nnz_max, uint16_t* row, uint32_t* col_val,
 
   dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);
   dim3 block_dim(Config::kNumTMAThreads + Config::kNumComputeThreads);
-  int smem_size =
-      Config::SMEM_SIZE +
-      Config::kNumStages * (nnz_max * sizeof(uint32_t) +
-                            sizeof(cuda::barrier<cuda::thread_scope_block>));
+  int smem_size = Config::SMEM_SIZE +
+                  Config::kNumStages * (nnz_max * sizeof(uint32_t) +
+                                        Config::BLOCK_M * sizeof(uint16_t));
   CHECK(smem_size <= 232448);
 
   auto kernel = wgspmm<Config>;
