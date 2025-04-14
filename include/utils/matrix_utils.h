@@ -205,6 +205,7 @@ public:
   uint32_t *meta = nullptr;
   uint16_t *reserve = nullptr;
   int nnz_max = 0;
+  int block_m = 0;
   uint16_t *row = nullptr;
   uint32_t *col_val = nullptr;
 

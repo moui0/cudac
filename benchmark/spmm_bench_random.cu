@@ -13,7 +13,7 @@
 #include <cstring>
 #include <random>
 
-constexpr int m = 28 * 1024;
+constexpr int m = 33 * 1024;
 constexpr int k = 4096 * 2;
 constexpr int n = 64;
 
@@ -222,7 +222,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
   std::mt19937 generator(std::random_device{}());
   SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .3), SPC::RANDOM_UNIFORM,
                                   generator, SPC::IDENTITY, 0);
-  sparse_matrix.Preprocess();
+  sparse_matrix.Preprocess(128);
   printf("%d\n", sparse_matrix.nnz_max);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::Matrix dense_matrix(k, n, generator);
@@ -239,7 +239,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<m, n, k, n, 3, 1>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
+    wgspmm<m, n, k, n, 2, 1, 2>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
                              sparse_matrix_gpu.col_val,
                              sparse_matrix_gpu.reserve, sparse_matrix_gpu.meta,
                              sparse_matrix_gpu.values, dense_gpu, output_gpu);

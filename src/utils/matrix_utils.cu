@@ -725,12 +725,10 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     CUDA_CALL(cudaMemcpy(reserve, sparse_matrix.reserve, rows_ * (columns_ / 128) * 128 / 4 * sizeof(uint16_t), cudaMemcpyHostToDevice));
   }
   nnz_max = sparse_matrix.nnz_max;
-  if (nnz_max > 0) {
-    CUDA_CALL(cudaMalloc(&row, sparse_matrix.num_blocks * 64 * sizeof(uint16_t)));
-    CUDA_CALL(cudaMalloc(&col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t)));
-    CUDA_CALL(cudaMemcpy(row, sparse_matrix.row, sparse_matrix.num_blocks * 64 * sizeof(uint16_t), cudaMemcpyHostToDevice));
-    CUDA_CALL(cudaMemcpy(col_val, sparse_matrix.col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t), cudaMemcpyHostToDevice));
-  }
+  CUDA_CALL(cudaMalloc(&row, sparse_matrix.num_blocks * sparse_matrix.block_m * sizeof(uint16_t)));
+  CUDA_CALL(cudaMalloc(&col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t)));
+  CUDA_CALL(cudaMemcpy(row, sparse_matrix.row, sparse_matrix.num_blocks * sparse_matrix.block_m * sizeof(uint16_t), cudaMemcpyHostToDevice));
+  CUDA_CALL(cudaMemcpy(col_val, sparse_matrix.col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t), cudaMemcpyHostToDevice));
 }
 
 Matrix::Matrix(int rows, int columns, std::mt19937 &generator) {
@@ -1365,7 +1363,7 @@ void SparseMatrix::RowDivide2Segment_Nopadding(int SegmentLength,int vectorLen,i
 }
 
 void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
-  CHECK(block_m == M);
+  CHECK(block_m / M * M == block_m);
   CHECK(rows_ / block_m * block_m == rows_);
   CHECK(columns_ / block_k * block_k == columns_);
 
@@ -1454,6 +1452,7 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
     // memcpy(reserve + i * (columns_ / block_k) * block_k / 4, &_reserves[0], _reserves.size() * sizeof(uint16_t));
   }
 
+  this->block_m = block_m;
   nnz_max = 0;
   for (int i = 0; i < num_blocks; i++) {
     nnz_max = std::max(nnz_max, int(_col_val[i].size()));

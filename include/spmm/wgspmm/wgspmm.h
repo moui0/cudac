@@ -17,20 +17,20 @@
 #include "utils/basic_utils.h"
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
-          uint32_t multicast>
+          uint32_t multicast, uint32_t groups>
 struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_M = m;
   static constexpr uint32_t SHAPE_N = n;
   static constexpr uint32_t SHAPE_K = k;
 
-  static constexpr uint32_t BLOCK_M = 64;
-  static constexpr uint32_t BLOCK_N = N;
+  static constexpr uint32_t MMA_M = 64;
+  static constexpr uint32_t MMA_N = N;
+  static constexpr uint32_t MMA_K = 32;
+
+  static constexpr uint32_t BLOCK_M = groups * MMA_M;
+  static constexpr uint32_t BLOCK_N = MMA_N;
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
-
-  static constexpr uint32_t MMA_M = BLOCK_M;
-  static constexpr uint32_t MMA_N = BLOCK_N;
-  static constexpr uint32_t MMA_K = 32;
 
   static constexpr uint32_t kNumStages = stages;
   static constexpr uint32_t kNumTMAMulticast = multicast;
@@ -38,7 +38,7 @@ struct WGSpMMConfig {
   static constexpr uint32_t kFullKOfAllStages = kNumStages * BLOCK_K;
   static constexpr uint32_t kNumIterations =
       ceil_div(SHAPE_K, kFullKOfAllStages);
-  static constexpr uint32_t kNumAccum = BLOCK_M * BLOCK_N / 128;
+  static constexpr uint32_t kNumAccum = MMA_M * MMA_N / 128;
 
   static constexpr uint32_t SMEM_RESERVE_SIZE_PER_STAGE = 0;
   // BLOCK_M * BLOCK_K / 4 * sizeof(uint16_t);
@@ -69,8 +69,9 @@ struct WGSpMMConfig {
   static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);
   static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);
   static constexpr uint32_t kNumTMAThreads = 128;
-  static constexpr uint32_t kNumComputeThreads = 128;
-  static constexpr uint32_t kNumComputeWarps = kNumComputeThreads / 32;
+  static constexpr uint32_t kNumComputeThreadsPerGroup = 128;
+  static constexpr uint32_t kNumComputeThreads =
+      kNumComputeThreadsPerGroup * groups;
 
   static_assert(SHAPE_N % 8 == 0);
   static_assert(SHAPE_M >= BLOCK_M && SHAPE_M % BLOCK_M == 0);
@@ -78,6 +79,7 @@ struct WGSpMMConfig {
   static_assert(SHAPE_K >= BLOCK_K && SHAPE_K % BLOCK_K == 0);
   static_assert(SHAPE_M % (BLOCK_M * kNumTMAMulticast) == 0 &&
                 GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
+  static_assert(BLOCK_M >= MMA_M && BLOCK_M % MMA_M == 0);
 };
 
 template <typename Config>
@@ -215,12 +217,12 @@ __global__ void wgspmm(
 
           auto csr_idx =
               m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
-          cute::SM90_BULK_COPY_G2S::copy(
-              col_val + nnz_max * csr_idx, (uint64_t*)&full_barrier,
-              smem_colval[s], nnz_max * sizeof(uint32_t));
           cute::SM90_BULK_COPY_G2S::copy(row + Config::BLOCK_M * csr_idx,
                                          (uint64_t*)&full_barrier, smem_row[s],
                                          Config::BLOCK_M * sizeof(uint16_t));
+          cute::SM90_BULK_COPY_G2S::copy(
+              col_val + nnz_max * csr_idx, (uint64_t*)&full_barrier,
+              smem_colval[s], nnz_max * sizeof(uint32_t));
 
           tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(&full_barrier),
                    smem_meta[s], k_block_idx * Config::BLOCK_K / 16,
@@ -235,7 +237,7 @@ __global__ void wgspmm(
 
           full_barrier.arrive_and_expect_tx(
               // Config::SMEM_RESERVE_SIZE_PER_STAGE +
-              nnz_max * sizeof(uint32_t) + Config::BLOCK_M * sizeof(uint16_t) +
+              Config::BLOCK_M * sizeof(uint16_t) + nnz_max * sizeof(uint32_t) +
               Config::SMEM_META_SIZE_PER_STAGE + Config::SMEM_A_SIZE_PER_STAGE +
               Config::SMEM_B_SIZE_PER_STAGE);
         }
@@ -258,8 +260,8 @@ __global__ void wgspmm(
     }
   } else {
     // NOTES: use `__shfl_sync` to encourage NVCC to use unified registers
-    const auto math_wg_idx =
-        __shfl_sync(0xffffffff, threadIdx.x / Config::kNumComputeThreads, 0);
+    const auto math_wg_idx = __shfl_sync(
+        0xffffffff, threadIdx.x / Config::kNumComputeThreadsPerGroup, 0);
 
     // Compute warpgroup
     half accum[Config::kNumAccum] = {};
@@ -291,9 +293,6 @@ __global__ void wgspmm(
         full_barriers[s]->wait(k_iter & 1);
 
         // csr
-        int k_block_idx = k_iter * Config::kNumStages + s;
-        auto csr_idx =
-            m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
         const uint16_t* _row = smem_row[s];
         auto _colval = smem_colval[s];
 #pragma unroll
@@ -337,7 +336,10 @@ __global__ void wgspmm(
         warpgroup_arrive();
 #pragma unroll
         for (int k = 0; k < NUM_MMA; k++) {
-          auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+          auto desc_a = make_smem_desc(
+              smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
+                  k * Config::MMA_K / 2,
+              1);
           auto desc_b =
               make_smem_desc(smem_b[s] + k * Config::MMA_K * Config::MMA_N, 1);
           wgmma<Config>(desc_a, desc_b, accum, meta[k]);
@@ -398,11 +400,11 @@ __global__ void wgspmm(
 }
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
-          uint32_t multicast>
+          uint32_t multicast, uint32_t groups>
 void wgspmm(int nnz_max, uint16_t* row, uint32_t* col_val,
             uint16_t* reserve_gpu, uint32_t* metadata_gpu, half* sparse_gpu,
             half* dense_gpu, half* output_gpu) {
-  using Config = WGSpMMConfig<m, n, k, N, stages, multicast>;
+  using Config = WGSpMMConfig<m, n, k, N, stages, multicast, groups>;
 
   // tensor map
   // auto tma_reserve_desc = make_2d_tma_desc(
