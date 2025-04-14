@@ -1433,7 +1433,7 @@ void SparseMatrix::Preprocess(int block_m, int block_k, int M, int K) {
       auto block_idx = i / block_m * (columns_ / block_k) + k_start / block_k;
       _row[block_idx].push_back((_row[block_idx].empty() ? 0 : _row[block_idx].back()) + redundant_idx.size());
       for (auto idx: redundant_idx) {
-        _col_val[block_idx].push_back((idx % block_k << 16) | __half_raw(__float2half(dense[idx])).x);
+        _col_val[block_idx].push_back((idx % block_k << 16) | __half_as_ushort(__float2half(dense[idx])));
       }
     }
 

@@ -264,7 +264,7 @@ __global__ void wgspmm(
         0xffffffff, threadIdx.x / Config::kNumComputeThreadsPerGroup, 0);
 
     // Compute warpgroup
-    half accum[Config::kNumAccum] = {};
+    float accum[Config::kNumAccum] = {};
 
     // Empty barrier arrival
     auto empty_barrier_arrive = [&](int s) {
@@ -295,6 +295,7 @@ __global__ void wgspmm(
         // csr
         const uint16_t* _row = smem_row[s];
         auto _colval = smem_colval[s];
+        half haccum[Config::kNumAccum] = {};
 #pragma unroll
         for (int i = 0; i < 2; i++) {
           auto row_idx = (warp_idx * 16 + 8 * i + lane_idx / 4);
@@ -303,19 +304,22 @@ __global__ void wgspmm(
           for (int k = start; k < end; k++) {
             auto cv = _colval[k];
             auto col = (cv >> 16) & 0x7f;
-            auto val = half(__half_raw{uint16_t(cv & 0xffff)});
-
+            auto val = __ushort_as_half(cv & 0xffff);
 #pragma unroll
             for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              half2 dense2 =
+              auto dense2 =
                   load_smem_swizzle<half2, CU_TENSOR_MAP_SWIZZLE_128B>(
                       reinterpret_cast<half2*>(smem_b[s]),
                       (col * Config::BLOCK_N + n_idx * 8 + lane_idx % 4 * 2) /
                           2);
-              accum[n_idx * 4 + i * 2] += val * dense2.x;
-              accum[n_idx * 4 + i * 2 + 1] += val * dense2.y;
+              haccum[n_idx * 4 + i * 2] += val * dense2.x;
+              haccum[n_idx * 4 + i * 2 + 1] += val * dense2.y;
             }
           }
+        }
+#pragma unroll
+        for (int i = 0; i < Config::kNumAccum; i++) {
+          accum[i] += __half2float(haccum[i]);
         }
 
         // Load sparse matrix metadata
@@ -330,8 +334,8 @@ __global__ void wgspmm(
 
         // MMA
 #pragma unroll
-        for (int i = 0; i < Config::kNumAccum / 2; i++) {
-          warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+        for (int i = 0; i < Config::kNumAccum; i++) {
+          warpgroup_fence_operand(accum[i]);
         }
         warpgroup_arrive();
 #pragma unroll
@@ -346,8 +350,8 @@ __global__ void wgspmm(
         }
         warpgroup_commit_batch();
 #pragma unroll
-        for (int i = 0; i < Config::kNumAccum / 2; i++) {
-          warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+        for (int i = 0; i < Config::kNumAccum; i++) {
+          warpgroup_fence_operand(accum[i]);
         }
         warpgroup_wait<0>();
 
@@ -367,19 +371,19 @@ __global__ void wgspmm(
 #pragma unroll
     for (auto i = 0; i < Config::kNumAccum / 8; ++i) {
       SM90_U32x4_STSM_N<half2>::copy(
-          half2(accum[i * 8 + 0], accum[i * 8 + 1]),
-          half2(accum[i * 8 + 2], accum[i * 8 + 3]),
-          half2(accum[i * 8 + 4], accum[i * 8 + 5]),
-          half2(accum[i * 8 + 6], accum[i * 8 + 7]),
+          __float22half2_rn({accum[i * 8 + 0], accum[i * 8 + 1]}),
+          __float22half2_rn({accum[i * 8 + 2], accum[i * 8 + 3]}),
+          __float22half2_rn({accum[i * 8 + 4], accum[i * 8 + 5]}),
+          __float22half2_rn({accum[i * 8 + 6], accum[i * 8 + 7]}),
           smem_d + (warp_idx * 16 + lane_idx % 16) * Config::BLOCK_N + i * 16 +
               8 * (lane_idx / 16));
     }
     if constexpr (Config::kNumAccum % 8 != 0) {
       SM90_U32x2_STSM_N<half2>::copy(
-          half2(accum[Config::kNumAccum / 8 * 8 + 0],
-                accum[Config::kNumAccum / 8 * 8 + 1]),
-          half2(accum[Config::kNumAccum / 8 * 8 + 2],
-                accum[Config::kNumAccum / 8 * 8 + 3]),
+          __float22half2_rn({accum[Config::kNumAccum / 8 * 8 + 0],
+                             accum[Config::kNumAccum / 8 * 8 + 1]}),
+          __float22half2_rn({accum[Config::kNumAccum / 8 * 8 + 2],
+                             accum[Config::kNumAccum / 8 * 8 + 3]}),
           smem_d + (warp_idx * 16 + lane_idx % 16) * Config::BLOCK_N +
               Config::kNumAccum / 8 * 16);
     }
