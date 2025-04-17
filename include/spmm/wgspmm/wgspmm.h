@@ -224,13 +224,14 @@ __global__ void wgspmm(
               col_val + nnz_max * csr_idx, (uint64_t*)&full_barrier,
               smem_colval[s], nnz_max * sizeof(uint32_t));
 
-          tma_copy(&tensor_map_meta, reinterpret_cast<uint64_t*>(&full_barrier),
-                   smem_meta[s], k_block_idx * Config::BLOCK_K / 16,
-                   m_block_idx * Config::BLOCK_M / 2);
-          tma_copy(&tensor_map_a, reinterpret_cast<uint64_t*>(&full_barrier),
-                   smem_a[s], k_block_idx * Config::BLOCK_K_HALF,
-                   m_block_idx * Config::BLOCK_M);
-          tma_copy<Config::kNumTMAMulticast>(
+          tma_copy_2d(&tensor_map_meta,
+                      reinterpret_cast<uint64_t*>(&full_barrier), smem_meta[s],
+                      k_block_idx * Config::BLOCK_K / 16,
+                      m_block_idx * Config::BLOCK_M / 2);
+          tma_copy_2d(&tensor_map_a, reinterpret_cast<uint64_t*>(&full_barrier),
+                      smem_a[s], k_block_idx * Config::BLOCK_K_HALF,
+                      m_block_idx * Config::BLOCK_M);
+          tma_copy_2d<Config::kNumTMAMulticast>(
               &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
               smem_b[s], n_block_idx * Config::BLOCK_N,
               k_block_idx * Config::BLOCK_K);

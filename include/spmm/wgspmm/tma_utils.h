@@ -4,10 +4,12 @@
 #include <cuda.h>
 #include <cudaTypedefs.h>
 #include <cuda_fp8.h>
+#include <cstdint>
 #include <stdexcept>
 
 #include <cute/arch/cluster_sm90.hpp>
 #include <cute/arch/copy_sm90_tma.hpp>
+#include "utils/basic_utils.h"
 
 template <class T>
 constexpr CUtensorMapDataType get_CUtensorMapDataType() {
@@ -58,6 +60,8 @@ PFN_cuTensorMapEncodeTiled get_cuTensorMapEncodeTiled() {
       cuTensorMapEncodeTiled_ptr);
 }
 
+enum class Layout { RowMajor, ColMajor };
+
 template <typename T>
 CUtensorMap make_2d_tma_copy_desc(
     T* global_address, uint64_t gmem_dim[2], uint64_t stride_in_bytes,
@@ -71,17 +75,14 @@ CUtensorMap make_2d_tma_copy_desc(
   if (encode_func == nullptr)
     encode_func = get_cuTensorMapEncodeTiled();
 
-  auto result = encode_func(
+  CHECK(!encode_func(
       &tensor_map, get_CUtensorMapDataType<typename std::remove_cv<T>::type>(),
       rank, global_address, gmem_dim, global_stride, smem_dim, elem_strides,
       CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type,
       CUtensorMapL2promotion::CU_TENSOR_MAP_L2_PROMOTION_L2_256B,
-      CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-  assert(result == CUDA_SUCCESS);
+      CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
   return tensor_map;
 }
-
-enum class Layout { RowMajor, ColMajor };
 
 template <typename T>
 static CUtensorMap make_2d_tma_desc(
@@ -102,45 +103,12 @@ static CUtensorMap make_2d_tma_desc(
   }
 }
 
-template <typename T>
-CUtensorMap make_1d_tma_copy_desc(
-    T* global_address, uint64_t gmem_dim[1], uint64_t stride_in_bytes,
-    uint32_t smem_dim[1], CUtensorMapSwizzle swizzle_type,
-    PFN_cuTensorMapEncodeTiled encode_func = nullptr) {
-  CUtensorMap tensor_map{};
-  constexpr uint32_t rank = 1;
-  uint64_t global_stride[] = {1};  // {stride_in_bytes};
-  uint32_t elem_strides[rank] = {1};
-
-  if (encode_func == nullptr)
-    encode_func = get_cuTensorMapEncodeTiled();
-
-  auto result = encode_func(
-      &tensor_map, get_CUtensorMapDataType<typename std::remove_cv<T>::type>(),
-      rank, global_address, gmem_dim, global_stride, smem_dim, elem_strides,
-      CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type,
-      CUtensorMapL2promotion::CU_TENSOR_MAP_L2_PROMOTION_L2_256B,
-      CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE);
-  assert(result == CUDA_SUCCESS);
-  return tensor_map;
-}
-
-template <typename T>
-static CUtensorMap make_1d_tma_desc(
-    T* global_address, uint32_t gmem_size, uint32_t smem_size,
-    CUtensorMapSwizzle swizzle_type =
-        CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B) {
-  uint64_t gmem_dim[1] = {gmem_size};
-  uint32_t smem_dim[1] = {smem_size};
-  return make_1d_tma_copy_desc(global_address, gmem_dim, sizeof(T), smem_dim,
-                               swizzle_type);
-}
-
 template <uint32_t kNumTMAMulticast = 1>
-__device__ __forceinline__ void tma_copy(void const* desc_ptr,
-                                         uint64_t* barrier_ptr, void* smem_ptr,
-                                         int32_t const& crd_0,
-                                         int32_t const& crd_1) {
+__device__ __forceinline__ void tma_copy_2d(void const* desc_ptr,
+                                            uint64_t* barrier_ptr,
+                                            void* smem_ptr,
+                                            int32_t const& crd_0,
+                                            int32_t const& crd_1) {
   constexpr auto cache_hint =
       static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL);
   if constexpr (kNumTMAMulticast == 1) {
@@ -150,6 +118,44 @@ __device__ __forceinline__ void tma_copy(void const* desc_ptr,
     cute::SM90_TMA_LOAD_MULTICAST_2D::copy(desc_ptr, barrier_ptr,
                                            (1 << kNumTMAMulticast) - 1,
                                            cache_hint, smem_ptr, crd_0, crd_1);
+  }
+}
+
+template <typename T>
+static CUtensorMap make_3d_tma_desc(T* global_address, uint32_t gmem_x,
+                                    uint32_t gmem_y, uint32_t gmem_z,
+                                    uint32_t smem_x, uint32_t smem_y,
+                                    uint32_t smem_z,
+                                    CUtensorMapSwizzle swizzle_type) {
+  CUtensorMap tensor_map{};
+  constexpr uint32_t rank = 3;
+  uint64_t gmem_dim[rank] = {gmem_x, gmem_y, gmem_z};
+  uint32_t smem_dim[rank] = {smem_x, smem_y, smem_z};
+  uint64_t global_stride[rank - 1] = {gmem_x * sizeof(T), gmem_x * gmem_y * sizeof(T)};
+  uint32_t elem_strides[rank] = {1, 1, 1};
+  PFN_cuTensorMapEncodeTiled encode_func = get_cuTensorMapEncodeTiled();
+  CHECK(!encode_func(
+      &tensor_map, get_CUtensorMapDataType<typename std::remove_cv<T>::type>(),
+      rank, global_address, gmem_dim, global_stride, smem_dim, elem_strides,
+      CUtensorMapInterleave::CU_TENSOR_MAP_INTERLEAVE_NONE, swizzle_type,
+      CUtensorMapL2promotion::CU_TENSOR_MAP_L2_PROMOTION_L2_256B,
+      CUtensorMapFloatOOBfill::CU_TENSOR_MAP_FLOAT_OOB_FILL_NONE));
+  return tensor_map;
+}
+
+template <uint32_t kNumTMAMulticast = 1>
+__device__ __forceinline__ void tma_copy_3d(
+    void const* desc_ptr, uint64_t* barrier_ptr, void* smem_ptr,
+    int32_t const& crd_0, int32_t const& crd_1, int32_t const& crd_2) {
+  constexpr auto cache_hint =
+      static_cast<uint64_t>(cute::TMA::CacheHintSm90::EVICT_NORMAL);
+  if constexpr (kNumTMAMulticast == 1) {
+    cute::SM90_TMA_LOAD_3D::copy(desc_ptr, barrier_ptr, cache_hint, smem_ptr,
+                                 crd_0, crd_1, crd_2);
+  } else if (cute::block_rank_in_cluster() == 0) {
+    cute::SM90_TMA_LOAD_MULTICAST_3D::copy(
+        desc_ptr, barrier_ptr, (1 << kNumTMAMulticast) - 1, cache_hint,
+        smem_ptr, crd_0, crd_1, crd_2);
   }
 }
 
@@ -179,8 +185,8 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
   }
 
   return reinterpret_cast<const T*>(reinterpret_cast<const int4*>(smem) +
-                             swizzle_atom_row * NUM_ATOM_PER_UNIT +
-                             swizzle_atom_col)[offset_in_atom];
+                                    swizzle_atom_row * NUM_ATOM_PER_UNIT +
+                                    swizzle_atom_col)[offset_in_atom];
 }
 
 #endif  // __TMA_UTILS__
