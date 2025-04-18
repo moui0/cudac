@@ -47,7 +47,7 @@ class SpMMTest : public ::testing::Test {
 
 constexpr int m = 1024;
 constexpr int k = 1024;
-constexpr int n = 64;
+constexpr int n = 32;
 constexpr int nnz = static_cast<int>(m * k * 0.25);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
@@ -140,7 +140,7 @@ TEST_F(SpMMTest1, SpInfer) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .3), SPC::RANDOM_UNIFORM,
+  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::RANDOM_UNIFORM,
                                   generator, SPC::IDENTITY, 0);
   sparse_matrix.Preprocess(128);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
@@ -158,10 +158,12 @@ TEST_F(SpMMTest1, WGSpMM) {
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, n, 1, 1, 2>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
-                           sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
-                           sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-                           dense_gpu, output_gpu);
+  wgspmm<m, n, k, n, 1, 1, 2>(
+      sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
+      sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
+      sparse_matrix_gpu.metas, sparse_matrix_gpu.values,
+      sparse_matrix_gpu.residual_metas, sparse_matrix_gpu.residual_values,
+      dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));

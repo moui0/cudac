@@ -4,7 +4,7 @@
 #include "utils/basic_utils.h"
 #include "utils/matrix_utils.h"
 
-constexpr int m = 128;
+constexpr int m = 64;
 constexpr int n = 64;
 constexpr int k = 128;
 
@@ -42,7 +42,7 @@ int main() {
       if (j && j % 2 == 0) {
         printf("   ");
       }
-      printf("%x ", sparse_matrix.meta[i * 8 + j]);
+      printf("%x ", sparse_matrix.metas[i * 8 + j]);
     }
     printf("\n");
   }
@@ -65,6 +65,27 @@ int main() {
     printf("%x ", sparse_matrix.col_val[i]);
   }
   printf("\n");
+  printf("a: (residual metas)\n");
+  for (int i = 0; i < m / 2; i++) {
+    if (i && i % 8 == 0)
+      printf("\n");
+    for (int j = 0; j < 4; j++) {
+      if (j && j % 2 == 0) {
+        printf("   ");
+      }
+      printf("%x ", sparse_matrix.residual_metas[i * 4 + j]);
+    }
+    printf("\n");
+  }
+  printf("\n");
+  printf("a: (residual values)\n");
+  for (int i = 0; i < m; i++) {
+    for (int j = 0; j < k / 4; j++) {
+      printf("%f ", sparse_matrix.residual_values[i * k / 4 + j]);
+    }
+    puts("");
+  }
+  printf("\n");
 
   printf("\n");
   printf("b: (host)\n");
@@ -84,10 +105,12 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 64, 1, 1, 1>(sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
-                           sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
-                           sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-                           dense_gpu, output_gpu);
+  wgspmm<m, n, k, 64, 1, 1, 1>(
+      sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
+      sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
+      sparse_matrix_gpu.metas, sparse_matrix_gpu.values,
+      sparse_matrix_gpu.residual_metas, sparse_matrix_gpu.residual_values,
+      dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
