@@ -718,6 +718,10 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
   compressed_len = sparse_matrix.compressed_len;
   if (compressed_len > 0) {
     auto values_half = float2half(sparse_matrix.values, compressed_len);
+    for (int i = 0; i < compressed_len; i+=2) {
+      printf("sparse[%d] = %04x\n", i, *reinterpret_cast<uint32_t*>(&values_half[i]));
+    }
+
     CUDA_CALL(cudaMalloc(&values, compressed_len * sizeof(half)));
     CUDA_CALL(cudaMemcpy(values, values_half, compressed_len * sizeof(half), cudaMemcpyHostToDevice));
     delete[] values_half;

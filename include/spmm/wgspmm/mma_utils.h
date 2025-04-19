@@ -5,14 +5,6 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 
-// Wrapper for ldmatrix instruction
-// ldmatrix.sync.aligned.shape.num{.trans}{.ss}.type r, [p];
-// where:
-// .shape   = {.m8n8, .m16n16};
-// .num     = {.x1, .x2, .x4};
-// .ss      = {.shared{::cta}};
-// .type    = {.b16, .b8};
-
 // Sparse MMA wrappers
 // mma.spvariant.sync.aligned.m16n8k16.row.col.dtype.f16.f16.ctype
 // mma.spvariant.sync.aligned.m16n8k32.row.col.dtype.f16.f16.ctype
@@ -193,7 +185,7 @@ struct SM80_16x8x32_F16F16F16_SparseOrdered_ROWCOL {
         "{%2, %3, %4, %5},"
         "{%6, %7, %8, %9},"
         "{%10, %11},"
-        "%12, 0x0;\n" // seems f have to be 0x0, not a register
+        "%12, 0x0;\n" // seems f have to be 0x0 immediate, not a register
         : "=r"(d0), "=r"(d1)
         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(b2),
           "r"(b3), "r"(c0), "r"(c1), "r"(e));

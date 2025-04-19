@@ -295,23 +295,25 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
           // for simplicity, BLOCK_N is splitted into multiple 8
 
           // mma 64xNx32
-          UNROLL_FOR (int iter_n = 0; iter_n < Config::BLOCK_N / Config::MMA_N; iter_n++) {
+          UNROLL_FOR (int iter_n = 0; iter_n < Config::BLOCK_N; iter_n+=Config::MMA_N) {
             // mma 64x8x32
             UNROLL_FOR (int k = 0; k < NUM_MMA; k++) {
               // ldmatrix x4
               // whole warp group loads 64x32 a (sparse, 64x16 actual size)
               // each warp loads 16x32 a (sparse, 16x16 actual size)
-              //         [a00, a10]
-              // a_mma = [a01, a11]
+              //         [a00, a01]
+              // a_mma = [a10, a11]
               uint32_t a00, a01, a10, a11;
               {
-                int warp_m = warp_idx;
-                int lane_m = lane_idx % 16;
-                int lane_k = lane_idx / 16;
-                auto smem_a_ptr = smem_a[s] + (warp_m + lane_m) * Config::BLOCK_K_HALF
-                                + lane_k * Config::MMA_K / 2; // start of each continguous row
-                cute::SM75_U32x4_LDSM_N::copy(reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a01, a10, a11);
+                int warp_m = warp_idx; // 0, 1, 2, 3
+                int lane_m = lane_idx % 16; // 0-15, 0-15
+                int lane_k = lane_idx / 16 * 8; // 0, 8
+                auto smem_a_ptr = smem_a[s] + (warp_m * 16 + lane_m) * Config::BLOCK_K_HALF
+                                            + (k * 16 + lane_k); // start of each continguous row
+                cute::SM75_U32x4_LDSM_N::copy(reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a10, a01, a11);
               }
+
+              printf("k %d, warp %d, lane %d: a00: %x, a10: %x, a01: %x, a11: %x\n", k, warp_idx, lane_idx, a00, a10, a01, a11);
 
               // ldmatrix x4
               // each warp loads 8x32 b (dense) broadcasted
@@ -322,19 +324,25 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
               //         [b3]
               uint32_t b0, b1, b2, b3;
               {
-                int lane_n = lane_idx % 8;
-                int lane_k = lane_idx / 8;
-                auto offset = (iter_n + lane_n) * Config::BLOCK_K_HALF + lane_k * Config::MMA_K;
-                auto smem_b_ptr = (k <= 1 ? smem_b1[s] : smem_b2[s]) + offset;
+                int lane_n = lane_idx % 8; // 0-7, 0-7, 0-7, 0-7
+                int lane_k = lane_idx / 8 * 8; // 0, 8, 16, 24
+                auto smem_b_ptr = (k < 2 ? smem_b1[s] : smem_b2[s])
+                                + (iter_n + lane_n) * Config::BLOCK_K_HALF
+                                + (k * 32 + lane_k);
                 cute::SM75_U32x4_LDSM_N::copy(reinterpret_cast<cute::uint128_t&>(*smem_b_ptr), b0, b1, b2, b3);
               }
+
+              // printf("k %d, warp %d, lane %d: b0: %x, b1: %x, b2: %x, b3: %x\n", k, warp_idx, lane_idx, b0, b1, b2, b3);
 
               // mma
               // each warp has 16xn accumumator
               // each thread has 4 halfs per (N / 8), or 2 u32 per (N / 8)
-              auto& accum_ptr0 = reinterpret_cast<uint32_t&>(*(accum + k * 4 + 0));
-              auto& accum_ptr1 = reinterpret_cast<uint32_t&>(*(accum + k * 4 + 2));
-              SM80_16x8x32_F16F16F16_SparseOrdered_ROWCOL::fma(accum_ptr0, accum_ptr1, a00, a01, a10, a11, b0, b1, b2, b3, accum_ptr0, accum_ptr1, meta[k]);
+              auto& accum_ptr0 = reinterpret_cast<uint32_t&>(*(accum + (iter_n / 8) * 4 + 0));
+              auto& accum_ptr1 = reinterpret_cast<uint32_t&>(*(accum + (iter_n / 8) * 4 + 2));
+              SM80_16x8x32_F16F16F16_SparseOrdered_ROWCOL::fma(accum_ptr0, accum_ptr1, a00, a10, a01, a11, b0, b1, b2, b3, accum_ptr0, accum_ptr1, meta[k]);
+
+              // printf("k %d, warp %d, lane %d: meta: %x\n", k, warp_idx, lane_idx, meta[k]);
+              // printf("k %d, warp %d, lane %d: accum_ptr0: %x, accum_ptr1: %x\n", k, warp_idx, lane_idx, accum_ptr0, accum_ptr1);
             }
           }
 
