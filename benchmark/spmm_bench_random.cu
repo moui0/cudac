@@ -238,7 +238,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<m, n, k, n, 3, 1>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
+    wgspmm<m, n, k, n, 3, 1, true>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
                              dense_gpu, output_gpu);
 
     timer.stop();

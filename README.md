@@ -1,8 +1,8 @@
 
 ```bash
 # 编译
-cmake -S . -B build -DCMAKE_BUILD_TYPE=release
-make -C build
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
 # 运行功能测试
 ./build/test/spmm_test
 # 运行性能测试

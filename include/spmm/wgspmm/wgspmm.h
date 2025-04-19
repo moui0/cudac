@@ -8,13 +8,19 @@
 #include <driver_types.h>
 #include <cstdint>
 #include <cute/arch/copy_sm90_desc.hpp>
+#include <cute/arch/copy_sm75.hpp>
 #include "spmm/wgspmm/mma_utils.h"
+#include "spmm/wgspmm/wgmma_utils.h"
 #include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
 #include "utils/basic_utils.h"
 
+// TODO: use this to make format nicer
+#define UNROLL_FOR(x) _Pragma("unroll") for (x)
+#define NO_UNROLL _Pragma(unroll 1)
+
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
-          uint32_t multicast>
+          uint32_t multicast, bool use_mma>
 struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_M = m;
   static constexpr uint32_t SHAPE_N = n;
@@ -25,9 +31,12 @@ struct WGSpMMConfig {
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
 
-  static constexpr uint32_t MMA_M = BLOCK_M;
-  static constexpr uint32_t MMA_N = BLOCK_N;
-  static constexpr uint32_t MMA_K = 32;
+  static constexpr uint32_t MMA_M = use_mma ? 16 : BLOCK_M;
+  static constexpr uint32_t MMA_N = use_mma ? 8 : BLOCK_N;
+  // mma can be 16 or 32, wgmma must be 32
+  static constexpr uint32_t MMA_K = use_mma ? 32 : 32;
+
+  static constexpr bool kUseMMA = use_mma;
 
   static constexpr uint32_t kNumStages = stages;
   static constexpr uint32_t kNumTMAMulticast = multicast;
@@ -78,6 +87,13 @@ struct WGSpMMConfig {
                 GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
 };
 
+// TODO refactor using concept for better clangd linting?
+// concept Config = requires {
+//     {  } -> std::convertible_to<size_t>;
+//     {  } -> std::convertible_to<bool>;
+//     {  } -> std::convertible_to<int>;
+// };
+
 template <typename Config>
 __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
                        const __grid_constant__ CUtensorMap tensor_map_a,
@@ -113,7 +129,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   Barrier* empty_barriers[Config::kNumStages];
 
   // Fill shared memory pointers
-#pragma unroll
+  #pragma unroll
   for (int i = 0; i < Config::kNumStages; i++) {
     smem_a[i] = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
                                         i * Config::SMEM_A_SIZE_PER_STAGE);
@@ -130,9 +146,8 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
   // Fill barriers
   auto barrier = reinterpret_cast<Barrier*>(
-      smem_buffer + Config::SMEM_META_SIZE + Config::SMEM_A_SIZE +
-      Config::SMEM_B_SIZE + Config::SMEM_D_SIZE);
-#pragma unroll
+      smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE + Config::SMEM_B_SIZE + Config::SMEM_META_SIZE);
+  #pragma unroll
   for (int i = 0; i < Config::kNumStages; i++) {
     full_barriers[i] = barrier + i;
     empty_barriers[i] = barrier + Config::kNumStages + i;
@@ -141,7 +156,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
   // Initialize barriers
   static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
   if (threadIdx.x == Config::kNumComputeThreads) {
-#pragma unroll
+    #pragma unroll
     for (int i = 0; i < Config::kNumStages; i++) {
       full_barriers[i]->init(1);
       empty_barriers[i]->init(Config::kNumTMAMulticast *
@@ -179,16 +194,14 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     // TMA warpgroup
     if (threadIdx.x == Config::kNumComputeThreads) {
       launch_k_iterations([&](int k_iter, auto type) {
-        constexpr bool kHasDivisibleStages =
-            std::is_same_v<decltype(type), DivisibleK>;
+        constexpr bool kHasDivisibleStages = std::is_same_v<decltype(type), DivisibleK>;
         constexpr int kNumInnerStages =
             kHasDivisibleStages
                 ? Config::kNumStages
-                : (Config::SHAPE_K % Config::kFullKOfAllStages) /
-                      Config::BLOCK_K;
+                : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
         static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
 
-#pragma unroll
+        #pragma unroll
         for (uint32_t s = 0; s < kNumInnerStages; s++) {
           empty_barriers[s]->wait((k_iter + 1) & 1);
 
@@ -216,7 +229,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
         }
 
         // Wait unaligned cases
-#pragma unroll
+        #pragma unroll
         for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
           empty_barriers[s]->wait((k_iter + 1) & 1);
           full_barriers[s]->arrive();
@@ -225,7 +238,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
       // To safely deconstruct distributed shared barriers, we need another round of empty waits
       if constexpr (Config::kNumTMAMulticast > 1) {
-#pragma unroll
+        #pragma unroll
         for (uint32_t s = 0; s < Config::kNumStages; s++) {
           empty_barriers[s]->wait(1);
         }
@@ -251,8 +264,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     };
 
     launch_k_iterations([&](int k_iter, auto type) {
-      constexpr bool kHasDivisibleStages =
-          std::is_same_v<decltype(type), DivisibleK>;
+      constexpr bool kHasDivisibleStages = std::is_same_v<decltype(type), DivisibleK>;
       constexpr int kNumInnerStages =
           kHasDivisibleStages
               ? Config::kNumStages
@@ -262,52 +274,111 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
       constexpr int NUM_MMA = Config::BLOCK_K / Config::MMA_K;
       constexpr int NUM_MMA_HALF = NUM_MMA / 2;
 
-#pragma unroll
+      #pragma unroll
       for (int s = 0; s < kNumInnerStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
 
         // Load sparse matrix metadata
+        // only lane_idx % 4 < 2 holds valid metadata
+        // but we have to allocate registers for all lanes
         uint32_t meta[NUM_MMA] = {};
-#pragma unroll
+        #pragma unroll
         for (int k = 0; k < NUM_MMA; k++) {
           if (threadIdx.x % 4 < 2) {
-            meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+            meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
                 smem_meta[s], threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
           }
         }
 
-// TODO use mma instead
-// // MMA
-// #pragma unroll
-//         for (int i = 0; i < Config::kNumAccum / 2; i++) {
-//           warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
-//         }
-//         warpgroup_arrive();
-// #pragma unroll
-//         for (int k = 0; k < NUM_MMA_HALF; k++) {
-//           auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
-//           auto desc_b1 = make_smem_desc(smem_b1[s] + k * Config::MMA_K, 1);
-//           wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
-//         }
-// #pragma unroll
-//         for (int k = NUM_MMA_HALF; k < NUM_MMA; k++) {
-//           auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
-//           auto desc_b2 = make_smem_desc(
-//               smem_b2[s] + (k - NUM_MMA_HALF) * Config::MMA_K, 1);
-//           wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
-//         }
-//         warpgroup_commit_batch();
-// #pragma unroll
-//         for (int i = 0; i < Config::kNumAccum / 2; i++) {
-//           warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
-//         }
-//         warpgroup_wait<0>();
+        if constexpr (Config::kUseMMA){
+          // TODO working in progress
+          // for simplicity, BLOCK_N is splitted into multiple 8
+
+          // mma 64xNx32
+          UNROLL_FOR (int iter_n = 0; iter_n < Config::BLOCK_N / Config::MMA_N; iter_n++) {
+            // mma 64x8x32
+            UNROLL_FOR (int k = 0; k < NUM_MMA; k++) {
+              // ldmatrix x4
+              // whole warp group loads 64x32 a (sparse, 64x16 actual size)
+              // each warp loads 16x32 a (sparse, 16x16 actual size)
+              //         [a00, a10]
+              // a_mma = [a01, a11]
+              uint32_t a00, a01, a10, a11;
+              {
+                int warp_m = warp_idx;
+                int lane_m = lane_idx % 16;
+                int lane_k = lane_idx / 16;
+                auto smem_a_ptr = smem_a[s] + (warp_m + lane_m) * Config::BLOCK_K_HALF
+                                + lane_k * Config::MMA_K / 2; // start of each continguous row
+                cute::SM75_U32x4_LDSM_N::copy(reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a01, a10, a11);
+              }
+
+              // ldmatrix x4
+              // each warp loads 8x32 b (dense) broadcasted
+              // maybe kinda wasting?
+              //         [b0]
+              // b_mma = [b1]
+              //         [b2]
+              //         [b3]
+              uint32_t b0, b1, b2, b3;
+              {
+                int lane_n = lane_idx % 8;
+                int lane_k = lane_idx / 8;
+                auto offset = (iter_n + lane_n) * Config::BLOCK_K_HALF + lane_k * Config::MMA_K;
+                auto smem_b_ptr = (k <= 1 ? smem_b1[s] : smem_b2[s]) + offset;
+                cute::SM75_U32x4_LDSM_N::copy(reinterpret_cast<cute::uint128_t&>(*smem_b_ptr), b0, b1, b2, b3);
+              }
+
+              // mma
+              // each warp has 16xn accumumator
+              // each thread has 4 halfs per (N / 8), or 2 u32 per (N / 8)
+              auto& accum_ptr0 = reinterpret_cast<uint32_t&>(*(accum + k * 4 + 0));
+              auto& accum_ptr1 = reinterpret_cast<uint32_t&>(*(accum + k * 4 + 2));
+              SM80_16x8x32_F16F16F16_SparseOrdered_ROWCOL::fma(accum_ptr0, accum_ptr1, a00, a01, a10, a11, b0, b1, b2, b3, accum_ptr0, accum_ptr1, meta[k]);
+            }
+          }
+
+        } else {
+          // TODO seems only sm_90a is supported, should use equal?
+          #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ == 900)
+            #define WGMMA_AVALIABLE
+          #endif
+
+          #ifdef WGMMA_AVALIABLE
+          #pragma unroll
+          for (int i = 0; i < Config::kNumAccum / 2; i++) {
+            warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+          }
+          warpgroup_arrive();
+
+          #pragma unroll
+          for (int k = 0; k < NUM_MMA_HALF; k++) {
+            auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+            auto desc_b1 = make_smem_desc(smem_b1[s] + k * Config::MMA_K, 1);
+            wgmma<Config>(desc_a, desc_b1, accum, true, meta[k]);
+          }
+          #pragma unroll
+          for (int k = NUM_MMA_HALF; k < NUM_MMA; k++) {
+            auto desc_a = make_smem_desc(smem_a[s] + k * Config::MMA_K / 2, 1);
+            auto desc_b2 = make_smem_desc(
+                smem_b2[s] + (k - NUM_MMA_HALF) * Config::MMA_K, 1);
+            wgmma<Config>(desc_a, desc_b2, accum, true, meta[k]);
+          }
+          warpgroup_commit_batch();
+
+          #pragma unroll
+          for (int i = 0; i < Config::kNumAccum / 2; i++) {
+            warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
+          }
+          warpgroup_wait<0>();
+          #endif
+        }
 
         empty_barrier_arrive(s);
       }
 
-// Wait unaligned cases
-#pragma unroll
+      // Wait unaligned cases
+      #pragma unroll
       for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
         full_barriers[s]->wait(k_iter & 1);
         empty_barrier_arrive(s);
@@ -316,7 +387,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
     // Write back to shared memory using STSM
     static_assert(Config::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
-#pragma unroll
+    #pragma unroll
     for (auto i = 0; i < Config::kNumAccum / 8; ++i) {
       SM90_U32x4_STSM_N<half2>::copy(
           half2(accum[i * 8 + 0], accum[i * 8 + 1]),
@@ -352,23 +423,27 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 }
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
-          uint32_t multicast>
+          uint32_t multicast, bool use_mma>
 void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
             half* output_gpu) {
-  using Config = WGSpMMConfig<m, n, k, N, stages, multicast>;
+  using Config = WGSpMMConfig<m, n, k, N, stages, multicast, use_mma>;
 
   // tensor map
   auto tma_meta_desc = make_2d_tma_desc(
-      metadata_gpu, Layout::RowMajor, m / 2, k / 16, Config::BLOCK_M / 2,
-      Config::BLOCK_K / 16, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_32B);
+      metadata_gpu, Layout::RowMajor, m / 2, k / 16,
+      Config::BLOCK_M / 2, Config::BLOCK_K / 16,
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
   auto tma_a_desc = make_2d_tma_desc(
-      sparse_gpu, Layout::RowMajor, m, k / 2, Config::BLOCK_M,
-      Config::BLOCK_K_HALF, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
+      sparse_gpu, Layout::RowMajor, m, k / 2, 
+      Config::BLOCK_M, Config::BLOCK_K_HALF,
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
   auto tma_b_desc = make_2d_tma_desc(
-      dense_gpu, Layout::ColMajor, k, n, Config::BLOCK_K_HALF, Config::BLOCK_N,
-      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
+      dense_gpu, Layout::ColMajor, k, n, 
+      Config::BLOCK_K_HALF, Config::BLOCK_N,
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
   auto tma_d_desc = make_2d_tma_desc(
-      output_gpu, Layout::RowMajor, m, n, Config::BLOCK_M, Config::BLOCK_N,
+      output_gpu, Layout::RowMajor, m, n, 
+      Config::BLOCK_M, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
 
   dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);

@@ -1,6 +1,9 @@
 #ifndef __TMA_UTILS__
 #define __TMA_UTILS__
 
+// Utility functions and helpers for CUDA Tensor Memory Access (TMA) operations
+// Used for efficient data movement between global and shared memory in CUDA kernels.
+
 #include <cuda.h>
 #include <cudaTypedefs.h>
 #include <cuda_fp8.h>
@@ -9,6 +12,7 @@
 #include <cute/arch/cluster_sm90.hpp>
 #include <cute/arch/copy_sm90_tma.hpp>
 
+// Map C++ type T to the appropriate CUtensorMapDataType enum value for CUDA TMA APIs.
 template <class T>
 constexpr CUtensorMapDataType get_CUtensorMapDataType() {
   if constexpr (std::is_same<T, uint8_t>::value) {
@@ -38,6 +42,8 @@ constexpr CUtensorMapDataType get_CUtensorMapDataType() {
   }
 }
 
+// Retrieve a function pointer to cuTensorMapEncodeTiled from the CUDA driver.
+// This is required to encode tensor map descriptors for TMA operations.
 PFN_cuTensorMapEncodeTiled get_cuTensorMapEncodeTiled() {
   // Get pointer to `cuTensorMapEncodeTiled`
   cudaDriverEntryPointQueryResult driver_status;
@@ -57,6 +63,17 @@ PFN_cuTensorMapEncodeTiled get_cuTensorMapEncodeTiled() {
   return reinterpret_cast<PFN_cuTensorMapEncodeTiled>(
       cuTensorMapEncodeTiled_ptr);
 }
+
+// Create a 2D TMA copy descriptor for moving data between global and shared memory.
+// Parameters:
+//   global_address: Pointer to global memory (source/destination)
+//   gmem_dim: Dimensions of the global memory tensor (2D)
+//   stride_in_bytes: Stride between rows in bytes
+//   smem_dim: Dimensions of the shared memory tensor (2D)
+//   swizzle_type: Swizzle mode for tensor map
+//   encode_func: Optional function pointer for encoding (default: queried from driver)
+// Returns:
+//   CUtensorMap descriptor for TMA copy
 
 template <typename T>
 CUtensorMap make_2d_tma_copy_desc(
@@ -81,7 +98,18 @@ CUtensorMap make_2d_tma_copy_desc(
   return tensor_map;
 }
 
+// Enum to specify tensor layout (row-major or column-major)
 enum class Layout { RowMajor, ColMajor };
+
+// Helper to create a 2D TMA descriptor based on tensor layout.
+// Parameters:
+//   global_address: Pointer to global memory
+//   layout: RowMajor or ColMajor
+//   gmem_rows/gmem_cols: Dimensions in global memory
+//   smem_rows/smem_cols: Dimensions in shared memory
+//   swizzle_type: Swizzle mode (default: 128B)
+// Returns:
+//   CUtensorMap descriptor
 
 template <typename T>
 static CUtensorMap make_2d_tma_desc(
@@ -101,6 +129,17 @@ static CUtensorMap make_2d_tma_desc(
                                  gmem_rows * sizeof(T), smem_dim, swizzle_type);
   }
 }
+
+// Create a 1D TMA copy descriptor for moving data between global and shared memory.
+// Parameters:
+//   global_address: Pointer to global memory (source/destination)
+//   gmem_dim: Dimension of the global memory tensor (1D)
+//   stride_in_bytes: Stride between elements in bytes (not used, set to 1)
+//   smem_dim: Dimension of the shared memory tensor (1D)
+//   swizzle_type: Swizzle mode for tensor map
+//   encode_func: Optional function pointer for encoding (default: queried from driver)
+// Returns:
+//   CUtensorMap descriptor for TMA copy
 
 template <typename T>
 CUtensorMap make_1d_tma_copy_desc(
@@ -125,6 +164,15 @@ CUtensorMap make_1d_tma_copy_desc(
   return tensor_map;
 }
 
+// Helper to create a 1D TMA descriptor.
+// Parameters:
+//   global_address: Pointer to global memory
+//   gmem_size: Number of elements in global memory
+//   smem_size: Number of elements in shared memory
+//   swizzle_type: Swizzle mode (default: 128B)
+// Returns:
+//   CUtensorMap descriptor
+
 template <typename T>
 static CUtensorMap make_1d_tma_desc(
     T* global_address, uint32_t gmem_size, uint32_t smem_size,
@@ -136,6 +184,14 @@ static CUtensorMap make_1d_tma_desc(
                                swizzle_type);
 }
 
+// Perform a TMA copy from global memory to shared memory (2D), optionally with multicast.
+// Parameters:
+// - desc_ptr: Pointer to TMA descriptor
+// - barrier_ptr: Pointer to CUDA barrier
+// - smem_ptr: Pointer to shared memory region
+// - crd_0, crd_1: Coordinates for the copy
+// - kNumTMAMulticast: Number of multicast destinations (default: 1, i.e., no multicast)
+// This function is __device__ and __forceinline__ for use in CUDA kernels.
 template <uint32_t kNumTMAMulticast = 1>
 __device__ __forceinline__ void tma_copy(void const* desc_ptr,
                                          uint64_t* barrier_ptr, void* smem_ptr,
@@ -153,6 +209,14 @@ __device__ __forceinline__ void tma_copy(void const* desc_ptr,
   }
 }
 
+// Load an element from shared memory with swizzling applied.
+// Parameters:
+//   smem: Pointer to shared memory
+//   origin_offset: Element offset in the logical tensor
+//   swizzle_mode: Swizzle mode (compile-time constant)
+// Returns:
+//   The value of type T loaded from the swizzled location in shared memory
+// This function is __device__ and __forceinline__ for use in CUDA kernels.
 template <typename T, CUtensorMapSwizzle swizzle_mode>
 __device__ __forceinline__ T load_smem_swizzle(const T* smem,
                                                int origin_offset) {
@@ -163,6 +227,7 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
   static_assert(SWIZZLE_ATOM_SIZE >= sizeof(T));
   static_assert(SWIZZLE_ATOM_SIZE % sizeof(T) == 0);
 
+  // Compute atom/row/column indices for swizzling
   int offset_in_atom = origin_offset % NUM_ELEMENTS_PER_ATOM;
   int origin_atom_offset = origin_offset / NUM_ELEMENTS_PER_ATOM;
   int origin_atom_row = origin_atom_offset / NUM_ATOM_PER_UNIT;
@@ -178,6 +243,7 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
     swizzle_atom_col = origin_atom_col;
   }
 
+  // Access the swizzled memory location
   return reinterpret_cast<const T*>(reinterpret_cast<const int4*>(smem) +
                              swizzle_atom_row * NUM_ATOM_PER_UNIT +
                              swizzle_atom_col)[offset_in_atom];
