@@ -135,6 +135,8 @@ __global__ void wgspmm(
   auto smem_d = reinterpret_cast<half*>(smem_buffer);
   auto offset = reinterpret_cast<uint8_t*>(smem_d) + Config::SMEM_D_SIZE;
   DEFINE_SMEM_PTR(half, smem_a, offset, Config::SMEM_A_SIZE_PER_STAGE)
+  auto smem_residual_a = reinterpret_cast<half*>(offset);
+  offset += Config::BLOCK_M * Config::BLOCK_K_HALF / 2 * sizeof(half);
   DEFINE_SMEM_PTR(half, smem_b, offset, Config::SMEM_B_SIZE_PER_STAGE)
   DEFINE_SMEM_PTR(half, smem_residual_b, offset,
                   Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE)
@@ -152,7 +154,6 @@ __global__ void wgspmm(
   DEFINE_SMEM_PTR(uint32_t, smem_colval, offset, nnz_max * sizeof(uint32_t))
   DEFINE_SMEM_PTR(uint32_t, smem_residual, offset,
                   residual_max * sizeof(uint32_t))
-  auto smem_residual_a = reinterpret_cast<half*>(offset);
 
   // Initialize barriers
   static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
@@ -355,8 +356,9 @@ __global__ void wgspmm(
             uint8_t src = (zone >> 5) & 0x3f;
             auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
                 smem_a[s], row_idx * Config::BLOCK_K_HALF + src);
-            // printf("%d %d -> %d %f\n", threadIdx.x, row_idx * 64 + src, row_idx * 32 + dst, __half2float(*ptr));
-            smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
+            *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                smem_residual_a, row_idx * Config::BLOCK_K / 4 + dst) = *ptr;
+            // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
             *ptr = __ushort_as_half(0);  // TODO 0
           }
         }
@@ -366,52 +368,13 @@ __global__ void wgspmm(
           auto idx_val = *(smem_residual[s] + i);
           if (!idx_val)
             break;
-          smem_residual_a[idx_val >> 16] = __ushort_as_half(idx_val & 0xffff);
+          *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(smem_residual_a,
+                                                             idx_val >> 16) =
+              __ushort_as_half(idx_val & 0xffff);
+          // smem_residual_a[idx_val >> 16] = __ushort_as_half(idx_val & 0xffff);
         }
 
         cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
-
-        // if (threadIdx.x == 0) {
-        //   printf("mma a:\n");
-        //   for (int i = 0; i < Config::BLOCK_M; i++) {
-        //     for (int j = 0; j < Config::BLOCK_K_HALF; j++) {
-        //       printf("%f ",
-        //              __half2float(
-        //                  load_smem_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-        //                      smem_a[s], i * Config::BLOCK_K_HALF + j)));
-        //     }
-        //     printf("\n");
-        //   }
-        //   printf("mma meta:\n");
-        //   for (int i = 0; i < Config::BLOCK_M / 2; i++) {
-        //     for (int j = 0; j < Config::BLOCK_K / 16; j++) {
-        //       printf("%x ",
-        //              load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
-        //                  smem_meta[s], i * Config::BLOCK_K / 16 + j));
-        //     }
-        //     printf("\n");
-        //   }
-        //   printf("residual mma a:\n");
-        //   for (int i = 0; i < Config::BLOCK_M; i++) {
-        //     for (int j = 0; j < Config::BLOCK_K_HALF / 2; j++) {
-        //       printf(
-        //           "%f ",
-        //           __half2float(
-        //               load_smem_swizzle<half, CU_TENSOR_MAP_SWIZZLE_NONE>(
-        //                   smem_residual_a, i * Config::BLOCK_K_HALF / 2 + j)));
-        //     }
-        //     printf("\n");
-        //   }
-        //   printf("residual mma meta:\n");
-        //   for (int i = 0; i < Config::BLOCK_M / 2; i++) {
-        //     for (int j = 0; j < Config::BLOCK_K / 32; j++) {
-        //       printf("%x ",
-        //              load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
-        //                  smem_residual_meta[s], i * Config::BLOCK_K / 32 + j));
-        //     }
-        //     printf("\n");
-        //   }
-        // }
 
         // Load sparse matrix metadata
         uint32_t meta[NUM_MMA] = {};
@@ -469,7 +432,7 @@ __global__ void wgspmm(
               smem_residual_a +
                   math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
                   k * Config::MMA_K / 2,
-              0, 16, 512);
+              2, 0, 512);
           auto desc_b = make_smem_desc(
               smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
               512);
