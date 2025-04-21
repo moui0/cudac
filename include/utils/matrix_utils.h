@@ -138,7 +138,7 @@ public:
 
     if (values) delete [] values;
     if (metas) delete [] metas;
-    if (residual_values) delete [] residual_values;
+    if (residual) delete [] residual;
     if (residual_metas) delete [] residual_metas;
     if (reserve) delete [] reserve;
     if (row) delete [] row;
@@ -181,7 +181,7 @@ public:
   void RowDivide2Segment_Nopadding(int SegmentLength, int vectorLen,
                                    int KBLOCK);
   
-  void Preprocess(int block_m=64, int block_k=128, int K=32);
+  void Preprocess(int n_reserve=1, int block_m=64, int block_k=128, int M=64, int K=32);
 
   ElementDistribution WeightDistribution() const {
     return weight_distribution_;
@@ -201,15 +201,22 @@ public:
   int *seg_row_indices_residue = nullptr;
   int n_segs_residue = 0;
 
+  int block_m = 0;
+  int block_k = 0;
   int num_blocks = 0;
   int compressed_len = 0;
+  // mma
   float *values = nullptr;
   uint32_t *metas = nullptr;
-  float *residual_values = nullptr;
+  // reserve
+  int n_reserve = 0;
+  uint64_t *reserve = nullptr;
+  // residual mma
+  int residual_max = 0;
+  uint32_t *residual = nullptr;
   uint32_t *residual_metas = nullptr;
-  uint16_t *reserve = nullptr;
+  // csr
   int nnz_max = 0;
-  int block_m = 0;
   uint16_t *row = nullptr;
   uint32_t *col_val = nullptr;
 
@@ -297,7 +304,7 @@ public:
     }
     if (values != nullptr) CUDA_CALL(cudaFree(values));
     if (metas != nullptr) CUDA_CALL(cudaFree(metas));
-    if (residual_values != nullptr) CUDA_CALL(cudaFree(residual_values));
+    if (residual != nullptr) CUDA_CALL(cudaFree(residual));
     if (residual_metas != nullptr) CUDA_CALL(cudaFree(residual_metas));
     if (reserve != nullptr) CUDA_CALL(cudaFree(reserve));
     if (row != nullptr) CUDA_CALL(cudaFree(row));
@@ -352,13 +359,17 @@ public:
   int *seg_row_indices_residue = nullptr;
   int n_segs_residue;
 
-  int num_blocks = 0;
-  int compressed_len = 0;
+  // mma
   half *values = nullptr;
   uint32_t *metas = nullptr;
-  half *residual_values = nullptr;
+  // reserve
+  int n_reserve = 0;
+  uint64_t *reserve = nullptr;
+  // residual mma
+  int residual_max = 0;
+  uint32_t *residual = nullptr;
   uint32_t *residual_metas = nullptr;
-  uint16_t *reserve = nullptr;
+  // csr
   int nnz_max = 0;
   uint16_t *row = nullptr;
   uint32_t *col_val = nullptr;

@@ -11,6 +11,7 @@
 #include <cuda/barrier>
 #include <cuda/ptx>
 #include <cute/arch/copy_sm90_desc.hpp>
+#include <cute/arch/copy_sm90_tma.hpp>
 #include "spmm/wgspmm/mma_utils.h"
 #include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
@@ -40,43 +41,35 @@ struct WGSpMMConfig {
       ceil_div(SHAPE_K, kFullKOfAllStages);
   static constexpr uint32_t kNumAccum = MMA_M * MMA_N / 128;
 
-  static constexpr uint32_t SMEM_RESERVE_SIZE_PER_STAGE = 0;
-  // BLOCK_M * BLOCK_K / 4 * sizeof(uint16_t);
   static constexpr uint32_t SMEM_META_SIZE_PER_STAGE =
       BLOCK_M / 2 * BLOCK_K / 16 * sizeof(uint32_t);
   static constexpr uint32_t SMEM_A_SIZE_PER_STAGE =
       BLOCK_M * BLOCK_K_HALF * sizeof(half);
-  static constexpr uint32_t SMEM_B_SIZE_PER_STAGE =
-      BLOCK_N * BLOCK_K * sizeof(half);
   static constexpr uint32_t SMEM_RESIDUAL_META_SIZE_PER_STAGE =
       BLOCK_M / 2 * BLOCK_K / 32 * sizeof(uint32_t);
-  static constexpr uint32_t SMEM_RESIDUAL_A_SIZE_PER_STAGE =
-      BLOCK_M * BLOCK_K_HALF / 2 * sizeof(half);
   static constexpr uint32_t SMEM_RESIDUAL_B_SIZE_PER_STAGE =
       BLOCK_N * BLOCK_K / 2 * sizeof(half);
+  static constexpr uint32_t SMEM_B_SIZE_PER_STAGE =
+      BLOCK_N * BLOCK_K * sizeof(half);
   static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE = 2 * sizeof(uint64_t);
-  static constexpr uint32_t SMEM_D_SIZE = BLOCK_M * BLOCK_N * sizeof(half);
 
-  static constexpr uint32_t SMEM_RESERVE_SIZE =
-      kNumStages * SMEM_RESERVE_SIZE_PER_STAGE;
   static constexpr uint32_t SMEM_META_SIZE =
       kNumStages * SMEM_META_SIZE_PER_STAGE;
   static constexpr uint32_t SMEM_A_SIZE = kNumStages * SMEM_A_SIZE_PER_STAGE;
-  static constexpr uint32_t SMEM_B_SIZE = kNumStages * SMEM_B_SIZE_PER_STAGE;
   static constexpr uint32_t SMEM_RESIDUAL_META_SIZE =
       kNumStages * SMEM_RESIDUAL_META_SIZE_PER_STAGE;
-  static constexpr uint32_t SMEM_RESIDUAL_A_SIZE =
-      kNumStages * SMEM_RESIDUAL_A_SIZE_PER_STAGE;
   static constexpr uint32_t SMEM_RESIDUAL_B_SIZE =
       kNumStages * SMEM_RESIDUAL_B_SIZE_PER_STAGE;
+  static constexpr uint32_t SMEM_B_SIZE = kNumStages * SMEM_B_SIZE_PER_STAGE;
+  static constexpr uint32_t SMEM_D_SIZE = BLOCK_M * BLOCK_N * sizeof(half);
   static constexpr uint32_t SMEM_BARRIER_SIZE =
       kNumStages * SMEM_BARRIER_SIZE_PER_STAGE;
 
   static constexpr uint32_t SMEM_SIZE_RAW =
-      SMEM_RESERVE_SIZE + SMEM_META_SIZE + SMEM_A_SIZE + SMEM_B_SIZE +
-      SMEM_RESIDUAL_META_SIZE + SMEM_RESIDUAL_A_SIZE + SMEM_RESIDUAL_B_SIZE +
-      SMEM_BARRIER_SIZE + SMEM_D_SIZE;
-  static constexpr uint32_t SMEM_SIZE = (SMEM_SIZE_RAW + 15) / 16 * 16;
+      SMEM_META_SIZE + SMEM_A_SIZE + SMEM_RESIDUAL_META_SIZE +
+      SMEM_RESIDUAL_B_SIZE + SMEM_B_SIZE + SMEM_D_SIZE + SMEM_BARRIER_SIZE;
+  static constexpr uint32_t SMEM_SIZE =
+      ceil_div(SMEM_SIZE_RAW, uint32_t(16)) * 16;
   static_assert(SMEM_SIZE <= 232448);
 
   static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);
@@ -97,15 +90,14 @@ struct WGSpMMConfig {
 
 template <typename Config>
 __global__ void wgspmm(
-    int nnz_max, const uint16_t* __restrict__ row,
-    const uint32_t* __restrict__ col_val,
-    //  const __grid_constant__ CUtensorMap tensor_map_reserve,
+    int n_reserve, const uint64_t* __restrict__ reserve, int residual_max,
+    const uint32_t* __restrict__ residual, int nnz_max,
+    const uint16_t* __restrict__ row, const uint32_t* __restrict__ col_val,
     const __grid_constant__ CUtensorMap tensor_map_meta,
     const __grid_constant__ CUtensorMap tensor_map_a,
-    const __grid_constant__ CUtensorMap tensor_map_b,
     const __grid_constant__ CUtensorMap tensor_map_residual_meta,
-    const __grid_constant__ CUtensorMap tensor_map_residual_a,
     const __grid_constant__ CUtensorMap tensor_map_residual_b,
+    const __grid_constant__ CUtensorMap tensor_map_b,
     const __grid_constant__ CUtensorMap tensor_map_d) {
   using Barrier = cutlass::arch::ClusterTransactionBarrier;
 
@@ -114,20 +106,16 @@ __global__ void wgspmm(
 
   // Prefetch TMA descriptors at very beginning
   if (threadIdx.x == Config::kNumComputeThreads) {
-    // cute::prefetch_tma_descriptor(
-    //     reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_reserve));
     cute::prefetch_tma_descriptor(
         reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_meta));
     cute::prefetch_tma_descriptor(
         reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_a));
-    cute::prefetch_tma_descriptor(
-        reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_b));
     cute::prefetch_tma_descriptor(reinterpret_cast<cute::TmaDescriptor const*>(
         &tensor_map_residual_meta));
     cute::prefetch_tma_descriptor(
-        reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_residual_a));
-    cute::prefetch_tma_descriptor(
         reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_residual_b));
+    cute::prefetch_tma_descriptor(
+        reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_b));
     cute::prefetch_tma_descriptor(
         reinterpret_cast<cute::TmaDescriptor const*>(&tensor_map_d));
   }
@@ -137,67 +125,34 @@ __global__ void wgspmm(
   static_assert(Config::SMEM_D_SIZE % 1024 == 0);
   static_assert((Config::SMEM_D_SIZE + Config::SMEM_A_SIZE) % 1024 == 0);
 
+#define DEFINE_SMEM_PTR(type, ident, start_addr, size_per_stage)           \
+  type* ident[Config::kNumStages];                                         \
+  _Pragma("unroll") for (int i = 0; i < Config::kNumStages; i++) {         \
+    ident[i] = reinterpret_cast<type*>(start_addr + i * (size_per_stage)); \
+  }                                                                        \
+  start_addr += Config::kNumStages * (size_per_stage);
+
   auto smem_d = reinterpret_cast<half*>(smem_buffer);
-  half* smem_a[Config::kNumStages];
-  half* smem_b[Config::kNumStages];
-  uint32_t* smem_meta[Config::kNumStages];
-  // uint16_t* smem_reserve[Config::kNumStages];
-  half* smem_residual_a[Config::kNumStages];
-  half* smem_residual_b[Config::kNumStages];
-  uint32_t* smem_residual_meta[Config::kNumStages];
-  Barrier* full_barriers[Config::kNumStages];
-  Barrier* empty_barriers[Config::kNumStages];
-  uint32_t* smem_colval[Config::kNumStages];
-  uint16_t* smem_row[Config::kNumStages];
-
-  // Fill shared memory pointers
-#pragma unroll
-  for (int i = 0; i < Config::kNumStages; i++) {
-    smem_a[i] = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
-                                        i * Config::SMEM_A_SIZE_PER_STAGE);
-    smem_b[i] = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
-                                        Config::SMEM_A_SIZE +
-                                        i * Config::SMEM_B_SIZE_PER_STAGE);
-    smem_meta[i] = reinterpret_cast<uint32_t*>(
-        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
-        Config::SMEM_B_SIZE + i * Config::SMEM_META_SIZE_PER_STAGE);
-    smem_residual_a[i] = reinterpret_cast<half*>(
-        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
-        Config::SMEM_B_SIZE + Config::SMEM_META_SIZE +
-        i * Config::SMEM_RESIDUAL_A_SIZE_PER_STAGE);
-    smem_residual_b[i] = reinterpret_cast<half*>(
-        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
-        Config::SMEM_B_SIZE + Config::SMEM_META_SIZE +
-        Config::SMEM_RESIDUAL_A_SIZE +
-        i * Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE);
-    smem_residual_meta[i] = reinterpret_cast<uint32_t*>(
-        smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
-        Config::SMEM_B_SIZE + Config::SMEM_META_SIZE +
-        Config::SMEM_RESIDUAL_A_SIZE + Config::SMEM_RESIDUAL_B_SIZE +
-        i * Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE);
-    // smem_reserve[i] = reinterpret_cast<uint16_t*>(
-    //     smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
-    //     Config::SMEM_B_SIZE + Config::SMEM_META_SIZE +
-    //     i * Config::SMEM_RESERVE_SIZE_PER_STAGE);
-    smem_colval[i] = reinterpret_cast<uint32_t*>(
-        smem_buffer + Config::SMEM_SIZE + i * nnz_max * sizeof(uint32_t));
-    smem_row[i] = reinterpret_cast<uint16_t*>(
-        smem_buffer + Config::SMEM_SIZE +
-        Config::kNumStages * nnz_max * sizeof(uint32_t) +
-        i * Config::BLOCK_M * sizeof(uint16_t));
-  }
-
-  // Fill barriers
-  auto barrier = reinterpret_cast<Barrier*>(
-      smem_buffer + Config::SMEM_RESERVE_SIZE + Config::SMEM_META_SIZE +
-      Config::SMEM_A_SIZE + Config::SMEM_B_SIZE + Config::SMEM_D_SIZE +
-      Config::SMEM_RESIDUAL_A_SIZE + Config::SMEM_RESIDUAL_B_SIZE +
-      Config::SMEM_RESIDUAL_META_SIZE);
-#pragma unroll
-  for (int i = 0; i < Config::kNumStages; i++) {
-    full_barriers[i] = barrier + i;
-    empty_barriers[i] = barrier + Config::kNumStages + i;
-  }
+  auto offset = reinterpret_cast<uint8_t*>(smem_d) + Config::SMEM_D_SIZE;
+  DEFINE_SMEM_PTR(half, smem_a, offset, Config::SMEM_A_SIZE_PER_STAGE)
+  DEFINE_SMEM_PTR(half, smem_b, offset, Config::SMEM_B_SIZE_PER_STAGE)
+  DEFINE_SMEM_PTR(half, smem_residual_b, offset,
+                  Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE)
+  DEFINE_SMEM_PTR(uint32_t, smem_meta, offset, Config::SMEM_META_SIZE_PER_STAGE)
+  DEFINE_SMEM_PTR(uint32_t, smem_residual_meta, offset,
+                  Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE)
+  DEFINE_SMEM_PTR(Barrier, full_barriers, offset,
+                  Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
+  DEFINE_SMEM_PTR(Barrier, empty_barriers, offset,
+                  Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
+  DEFINE_SMEM_PTR(uint64_t, smem_reserve, offset,
+                  Config::BLOCK_M * n_reserve * sizeof(uint64_t));
+  DEFINE_SMEM_PTR(uint16_t, smem_row, offset,
+                  Config::BLOCK_M * sizeof(uint16_t))
+  DEFINE_SMEM_PTR(uint32_t, smem_colval, offset, nnz_max * sizeof(uint32_t))
+  DEFINE_SMEM_PTR(uint32_t, smem_residual, offset,
+                  residual_max * sizeof(uint32_t))
+  auto smem_residual_a = reinterpret_cast<half*>(offset);
 
   // Initialize barriers
   static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
@@ -254,51 +209,49 @@ __global__ void wgspmm(
           empty_barriers[s]->wait((k_iter + 1) & 1);
 
           auto& full_barrier = *full_barriers[s];
-          int k_block_idx = k_iter * Config::kNumStages + s;
-
-          auto csr_idx =
+          auto _full_barrier = reinterpret_cast<uint64_t*>(&full_barrier);
+          auto k_block_idx = k_iter * Config::kNumStages + s;
+          auto block_idx =
               m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
-          cute::SM90_BULK_COPY_G2S::copy(row + Config::BLOCK_M * csr_idx,
-                                         (uint64_t*)&full_barrier, smem_row[s],
-                                         Config::BLOCK_M * sizeof(uint16_t));
-          cute::SM90_BULK_COPY_G2S::copy(
-              col_val + nnz_max * csr_idx, (uint64_t*)&full_barrier,
-              smem_colval[s], nnz_max * sizeof(uint32_t));
 
-          tma_copy_2d(&tensor_map_meta,
-                      reinterpret_cast<uint64_t*>(&full_barrier), smem_meta[s],
+          tma_copy_2d(&tensor_map_meta, _full_barrier, smem_meta[s],
                       k_block_idx * Config::BLOCK_K / 16,
                       m_block_idx * Config::BLOCK_M / 2);
-          tma_copy_2d(&tensor_map_a, reinterpret_cast<uint64_t*>(&full_barrier),
-                      smem_a[s], k_block_idx * Config::BLOCK_K_HALF,
+          tma_copy_2d(&tensor_map_a, _full_barrier, smem_a[s],
+                      k_block_idx * Config::BLOCK_K_HALF,
                       m_block_idx * Config::BLOCK_M);
-          tma_copy_2d<Config::kNumTMAMulticast>(
-              &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
-              smem_b[s], n_block_idx * Config::BLOCK_N,
-              k_block_idx * Config::BLOCK_K);
-          tma_copy_2d(&tensor_map_residual_meta,
-                      reinterpret_cast<uint64_t*>(&full_barrier),
+          tma_copy_2d(&tensor_map_residual_meta, _full_barrier,
                       smem_residual_meta[s], k_block_idx * Config::BLOCK_K / 32,
                       m_block_idx * Config::BLOCK_M / 2);
-          tma_copy_2d(&tensor_map_residual_a,
-                      reinterpret_cast<uint64_t*>(&full_barrier),
-                      smem_residual_a[s],
-                      k_block_idx * Config::BLOCK_K_HALF / 2,
-                      m_block_idx * Config::BLOCK_M);
           tma_copy_3d<Config::kNumTMAMulticast>(
-              &tensor_map_residual_b,
-              reinterpret_cast<uint64_t*>(&full_barrier), smem_residual_b[s],
+              &tensor_map_residual_b, _full_barrier, smem_residual_b[s],
               n_block_idx * Config::BLOCK_N, 2,
               k_block_idx * Config::BLOCK_K / 4);
+          tma_copy_2d<Config::kNumTMAMulticast>(
+              &tensor_map_b, _full_barrier, smem_b[s],
+              n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
+
+          cute::SM90_BULK_COPY_G2S::copy(
+              reserve + Config::BLOCK_M * n_reserve * block_idx, _full_barrier,
+              smem_reserve[s], Config::BLOCK_M * n_reserve * sizeof(uint64_t));
+          cute::SM90_BULK_COPY_G2S::copy(row + Config::BLOCK_M * block_idx,
+                                         _full_barrier, smem_row[s],
+                                         Config::BLOCK_M * sizeof(uint16_t));
+          cute::SM90_BULK_COPY_G2S::copy(col_val + nnz_max * block_idx,
+                                         _full_barrier, smem_colval[s],
+                                         nnz_max * sizeof(uint32_t));
+          cute::SM90_BULK_COPY_G2S::copy(residual + residual_max * block_idx,
+                                         _full_barrier, smem_residual[s],
+                                         residual_max * sizeof(uint32_t));
 
           full_barrier.arrive_and_expect_tx(
-              // Config::SMEM_RESERVE_SIZE_PER_STAGE +
-              Config::BLOCK_M * sizeof(uint16_t) + nnz_max * sizeof(uint32_t) +
               Config::SMEM_META_SIZE_PER_STAGE + Config::SMEM_A_SIZE_PER_STAGE +
-              Config::SMEM_B_SIZE_PER_STAGE +
               Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE +
-              Config::SMEM_RESIDUAL_A_SIZE_PER_STAGE +
-              Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE);
+              Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
+              Config::SMEM_B_SIZE_PER_STAGE +
+              Config::BLOCK_M * n_reserve * sizeof(uint64_t) +
+              Config::BLOCK_M * sizeof(uint16_t) + nnz_max * sizeof(uint32_t) +
+              residual_max * sizeof(uint32_t));
         }
 
         // Wait unaligned cases
@@ -309,7 +262,8 @@ __global__ void wgspmm(
         }
       });
 
-      // To safely deconstruct distributed shared barriers, we need another round of empty waits
+      // To safely deconstruct distributed shared barriers, we need another
+      // round of empty waits
       if constexpr (Config::kNumTMAMulticast > 1) {
 #pragma unroll
         for (uint32_t s = 0; s < Config::kNumStages; s++) {
@@ -324,6 +278,7 @@ __global__ void wgspmm(
 
     // Compute warpgroup
     float accum[Config::kNumAccum] = {};
+    half haccum[Config::kNumAccum] = {};
 
     // Empty barrier arrival
     auto empty_barrier_arrive = [&](int s) {
@@ -354,7 +309,6 @@ __global__ void wgspmm(
         // csr
         const uint16_t* _row = smem_row[s];
         auto _colval = smem_colval[s];
-        half haccum[Config::kNumAccum] = {};
 #pragma unroll
         for (int i = 0; i < 2; i++) {
           auto row_idx = (warp_idx * 16 + 8 * i + lane_idx / 4);
@@ -366,20 +320,98 @@ __global__ void wgspmm(
             auto val = __ushort_as_half(cv & 0xffff);
 #pragma unroll
             for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              auto dense2 =
-                  load_smem_swizzle<half2, CU_TENSOR_MAP_SWIZZLE_64B>(
-                      reinterpret_cast<half2*>(smem_b[s]),
-                      (col * Config::BLOCK_N + n_idx * 8 + lane_idx % 4 * 2) /
-                          2);
+              auto dense2 = load_smem_swizzle<half2, CU_TENSOR_MAP_SWIZZLE_64B>(
+                  reinterpret_cast<half2*>(smem_b[s]),
+                  (col * Config::BLOCK_N + n_idx * 8 + lane_idx % 4 * 2) / 2);
               haccum[n_idx * 4 + i * 2] += val * dense2.x;
               haccum[n_idx * 4 + i * 2 + 1] += val * dense2.y;
             }
           }
         }
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          accum[i] += __half2float(haccum[i]);
+
+        cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
+
+        // reset smem
+        auto _smem_residual_a = reinterpret_cast<uint32_t*>(smem_residual_a);
+        for (int i = threadIdx.x; i < Config::BLOCK_M * Config::BLOCK_K / 8;
+             i += Config::kNumComputeThreads) {
+          _smem_residual_a[i] = 0;
         }
+        // reserve
+        auto row_idx = threadIdx.x / 2;
+        for (int i = 0; i < n_reserve; i++) {
+          uint64_t reserve = *(smem_reserve[s] + row_idx * n_reserve + i);
+          if (!reserve)
+            break;
+          for (int k = threadIdx.x % 2; k < 5; k += 2) {  // 64 / 12 = 5
+            /*
+             * | 11 | 10 .. 5 | 4 .. 0 |
+             * |idx | src     | dst    |
+             */
+            uint16_t zone = (reserve >> 12 * k) & 0xfff;
+            if (!zone)
+              break;
+            uint8_t dst = zone & 0x1f;
+            uint8_t src = (zone >> 5) & 0x3f;
+            auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                smem_a[s], row_idx * Config::BLOCK_K_HALF + src);
+            // printf("%d %d -> %d %f\n", threadIdx.x, row_idx * 64 + src, row_idx * 32 + dst, __half2float(*ptr));
+            smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
+            *ptr = __ushort_as_half(0);  // TODO 0
+          }
+        }
+        // residual
+        for (int i = threadIdx.x; i < residual_max;
+             i += Config::kNumComputeThreads) {
+          auto idx_val = *(smem_residual[s] + i);
+          if (!idx_val)
+            break;
+          smem_residual_a[idx_val >> 16] = __ushort_as_half(idx_val & 0xffff);
+        }
+
+        cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
+
+        // if (threadIdx.x == 0) {
+        //   printf("mma a:\n");
+        //   for (int i = 0; i < Config::BLOCK_M; i++) {
+        //     for (int j = 0; j < Config::BLOCK_K_HALF; j++) {
+        //       printf("%f ",
+        //              __half2float(
+        //                  load_smem_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+        //                      smem_a[s], i * Config::BLOCK_K_HALF + j)));
+        //     }
+        //     printf("\n");
+        //   }
+        //   printf("mma meta:\n");
+        //   for (int i = 0; i < Config::BLOCK_M / 2; i++) {
+        //     for (int j = 0; j < Config::BLOCK_K / 16; j++) {
+        //       printf("%x ",
+        //              load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+        //                  smem_meta[s], i * Config::BLOCK_K / 16 + j));
+        //     }
+        //     printf("\n");
+        //   }
+        //   printf("residual mma a:\n");
+        //   for (int i = 0; i < Config::BLOCK_M; i++) {
+        //     for (int j = 0; j < Config::BLOCK_K_HALF / 2; j++) {
+        //       printf(
+        //           "%f ",
+        //           __half2float(
+        //               load_smem_swizzle<half, CU_TENSOR_MAP_SWIZZLE_NONE>(
+        //                   smem_residual_a, i * Config::BLOCK_K_HALF / 2 + j)));
+        //     }
+        //     printf("\n");
+        //   }
+        //   printf("residual mma meta:\n");
+        //   for (int i = 0; i < Config::BLOCK_M / 2; i++) {
+        //     for (int j = 0; j < Config::BLOCK_K / 32; j++) {
+        //       printf("%x ",
+        //              load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
+        //                  smem_residual_meta[s], i * Config::BLOCK_K / 32 + j));
+        //     }
+        //     printf("\n");
+        //   }
+        // }
 
         // Load sparse matrix metadata
         uint32_t meta[NUM_MMA] = {};
@@ -390,7 +422,6 @@ __global__ void wgspmm(
                 smem_meta[s], threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
           }
         }
-
         // MMA
 #pragma unroll
         for (int i = 0; i < Config::kNumAccum; i++) {
@@ -403,8 +434,8 @@ __global__ void wgspmm(
               smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
                   k * Config::MMA_K / 2,
               1);
-          auto desc_b =
-              make_smem_desc(smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
+          auto desc_b = make_smem_desc(
+              smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
           wgmma<Config>(desc_a, desc_b, accum, meta[k]);
         }
         warpgroup_commit_batch();
@@ -426,6 +457,7 @@ __global__ void wgspmm(
           }
         }
         // residual MMA
+        // TODO remove residual mma fence ?
 #pragma unroll
         for (int i = 0; i < Config::kNumAccum; i++) {
           warpgroup_fence_operand(accum[i]);
@@ -434,12 +466,13 @@ __global__ void wgspmm(
 #pragma unroll
         for (int k = 0; k < NUM_MMA / 2; k++) {
           auto desc_a = make_smem_desc(
-              smem_residual_a[s] +
+              smem_residual_a +
                   math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
                   k * Config::MMA_K / 2,
-              2, 0, 512);
+              0, 16, 512);
           auto desc_b = make_smem_desc(
-              smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
+              smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
+              512);
           wgmma<Config>(desc_a, desc_b, accum, residual_meta[k]);
         }
         warpgroup_commit_batch();
@@ -459,6 +492,11 @@ __global__ void wgspmm(
         empty_barrier_arrive(s);
       }
     });
+
+#pragma unroll
+    for (int i = 0; i < Config::kNumAccum; i++) {
+      accum[i] += __half2float(haccum[i]);
+    }
 
     // Write back to shared memory using STSM
     static_assert(Config::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
@@ -499,32 +537,28 @@ __global__ void wgspmm(
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast, uint32_t groups>
-void wgspmm(int nnz_max, uint16_t* row, uint32_t* col_val, uint16_t* reserve,
-            uint32_t* metas, half* values, uint32_t* residual_metas,
-            half* residual_values, half* dense, half* output) {
+void wgspmm(uint32_t* metas, half* values, int n_reserve, uint64_t* reserve,
+            int residual_max, uint32_t* residual_metas, uint32_t* residual,
+            int nnz_max, uint16_t* row, uint32_t* col_val, half* dense,
+            half* output) {
   using Config = WGSpMMConfig<m, n, k, N, stages, multicast, groups>;
 
   // tensor map
-  // auto tma_reserve_desc = make_2d_tma_desc(
-  //     reserve_gpu, Layout::RowMajor, m, k / 4, Config::BLOCK_M,
-  //     Config::BLOCK_K / 4, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
   auto tma_meta_desc = make_2d_tma_desc(
       metas, Layout::RowMajor, m / 2, k / 16, Config::BLOCK_M / 2,
       Config::BLOCK_K / 16, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_32B);
   auto tma_a_desc = make_2d_tma_desc(
       values, Layout::RowMajor, m, k / 2, Config::BLOCK_M, Config::BLOCK_K_HALF,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
-  auto tma_b_desc = make_2d_tma_desc(
-      dense, Layout::RowMajor, k, n, Config::BLOCK_K, Config::BLOCK_N,
-      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
   auto tma_residual_meta_desc = make_2d_tma_desc(
       residual_metas, Layout::RowMajor, m / 2, k / 32, Config::BLOCK_M / 2,
-      Config::BLOCK_K / 32, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
-  auto tma_residual_a_desc = make_2d_tma_desc(
-      residual_values, Layout::RowMajor, m, k / 4, Config::BLOCK_M,
-      Config::BLOCK_K_HALF / 2, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
+      Config::BLOCK_K / 32,
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);  // TODO 32B
   auto tma_residual_b_desc = make_3d_tma_desc(
       dense, n, 4, k / 4, Config::BLOCK_N, 2, Config::BLOCK_K / 4,
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
+  auto tma_b_desc = make_2d_tma_desc(
+      dense, Layout::RowMajor, k, n, Config::BLOCK_K, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
   auto tma_d_desc = make_2d_tma_desc(
       output, Layout::RowMajor, m, n, Config::BLOCK_M, Config::BLOCK_N,
@@ -532,9 +566,16 @@ void wgspmm(int nnz_max, uint16_t* row, uint32_t* col_val, uint16_t* reserve,
 
   dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);
   dim3 block_dim(Config::kNumTMAThreads + Config::kNumComputeThreads);
-  int smem_size = Config::SMEM_SIZE +
-                  Config::kNumStages * (nnz_max * sizeof(uint32_t) +
-                                        Config::BLOCK_M * sizeof(uint16_t));
+
+  int smem_size =
+      Config::SMEM_SIZE +
+      Config::kNumStages *
+          (Config::BLOCK_M * n_reserve * sizeof(uint64_t)  // reserve
+           + Config::BLOCK_M * sizeof(uint16_t)            // row
+           + nnz_max * sizeof(uint32_t)                    // col_val
+           + residual_max * sizeof(uint32_t)               // residual
+           ) +
+      Config::BLOCK_M * Config::BLOCK_K / 4 * sizeof(half);  // residual mma
   CHECK(smem_size <= 232448);
 
   auto kernel = wgspmm<Config>;
@@ -557,11 +598,11 @@ void wgspmm(int nnz_max, uint16_t* row, uint32_t* col_val, uint16_t* reserve,
   config.numAttrs = 1;
 
   // Launch
-  CUDA_CALL(cudaLaunchKernelEx(&config, kernel, nnz_max, row, col_val,
-                               /* tma_reserve_desc, */
-                               tma_meta_desc, tma_a_desc, tma_b_desc,
-                               tma_residual_meta_desc, tma_residual_a_desc,
-                               tma_residual_b_desc, tma_d_desc););
+  CUDA_CALL(cudaLaunchKernelEx(&config, kernel, n_reserve, reserve,
+                               residual_max, residual, nnz_max, row, col_val,
+                               tma_meta_desc, tma_a_desc,
+                               tma_residual_meta_desc, tma_residual_b_desc,
+                               tma_b_desc, tma_d_desc););
   CUDA_CALL(cudaDeviceSynchronize());
 }
 

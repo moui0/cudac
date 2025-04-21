@@ -279,4 +279,9 @@ __device__ __host__ constexpr T ceil_div(T a, T b) {
   return (a + b - 1) / b;
 }
 
+template <typename T>
+__device__ __host__ constexpr T align_up(T a, T b) {
+  return (a + b - 1) / b * b;
+}
+
 #endif

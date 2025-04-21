@@ -131,7 +131,8 @@ static CUtensorMap make_3d_tma_desc(T* global_address, uint32_t gmem_x,
   constexpr uint32_t rank = 3;
   uint64_t gmem_dim[rank] = {gmem_x, gmem_y, gmem_z};
   uint32_t smem_dim[rank] = {smem_x, smem_y, smem_z};
-  uint64_t global_stride[rank - 1] = {gmem_x * sizeof(T), gmem_x * gmem_y * sizeof(T)};
+  uint64_t global_stride[rank - 1] = {gmem_x * sizeof(T),
+                                      gmem_x * gmem_y * sizeof(T)};
   uint32_t elem_strides[rank] = {1, 1, 1};
   PFN_cuTensorMapEncodeTiled encode_func = get_cuTensorMapEncodeTiled();
   CHECK(!encode_func(
@@ -187,6 +188,36 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
   return reinterpret_cast<const T*>(reinterpret_cast<const int4*>(smem) +
                                     swizzle_atom_row * NUM_ATOM_PER_UNIT +
                                     swizzle_atom_col)[offset_in_atom];
+}
+
+template <typename T, CUtensorMapSwizzle swizzle_mode>
+__device__ __forceinline__ T* smem_ptr_swizzle(T* smem, int origin_offset) {
+  constexpr int SWIZZLE_UNIT_SIZE = 128;
+  constexpr int SWIZZLE_ATOM_SIZE = 16;
+  constexpr int NUM_ELEMENTS_PER_ATOM = SWIZZLE_ATOM_SIZE / sizeof(T);
+  constexpr int NUM_ATOM_PER_UNIT = SWIZZLE_UNIT_SIZE / SWIZZLE_ATOM_SIZE;
+  static_assert(SWIZZLE_ATOM_SIZE >= sizeof(T));
+  static_assert(SWIZZLE_ATOM_SIZE % sizeof(T) == 0);
+
+  int offset_in_atom = origin_offset % NUM_ELEMENTS_PER_ATOM;
+  int origin_atom_offset = origin_offset / NUM_ELEMENTS_PER_ATOM;
+  int origin_atom_row = origin_atom_offset / NUM_ATOM_PER_UNIT;
+  int origin_atom_col = origin_atom_offset % NUM_ATOM_PER_UNIT;
+  int swizzle_atom_row = origin_atom_row, swizzle_atom_col;
+  if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_128B) {
+    swizzle_atom_col = (origin_atom_row % 8) ^ origin_atom_col;
+  } else if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_64B) {
+    swizzle_atom_col = (origin_atom_row % 4) ^ origin_atom_col;
+  } else if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_32B) {
+    swizzle_atom_col = (origin_atom_row % 2) ^ origin_atom_col;
+  } else if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_NONE) {
+    swizzle_atom_col = origin_atom_col;
+  }
+
+  return reinterpret_cast<T*>(reinterpret_cast<int4*>(smem) +
+                              swizzle_atom_row * NUM_ATOM_PER_UNIT +
+                              swizzle_atom_col) +
+         offset_in_atom;
 }
 
 #endif  // __TMA_UTILS__

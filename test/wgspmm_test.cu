@@ -5,7 +5,7 @@
 #include "utils/matrix_utils.h"
 
 constexpr int m = 64;
-constexpr int n = 64;
+constexpr int n = 32;
 constexpr int k = 128;
 
 int main() {
@@ -26,7 +26,7 @@ int main() {
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
 
   half* dense = new half[k * n];
-  printf("dense float\n");
+  printf("dense form\n");
   for (int i = 0; i < k * n; i++) {
     dense[i] = __float2half(dist(generator));
   }
@@ -65,6 +65,10 @@ int main() {
     printf("%x ", sparse_matrix.col_val[i]);
   }
   printf("\n");
+  printf("a: (reserve)\n");
+  for (int i = 0; i < m; i++) {
+    printf("%lx\n", sparse_matrix.reserve[i]);
+  }
   printf("a: (residual metas)\n");
   for (int i = 0; i < m / 2; i++) {
     if (i && i % 8 == 0)
@@ -78,16 +82,15 @@ int main() {
     printf("\n");
   }
   printf("\n");
-  printf("a: (residual values)\n");
-  for (int i = 0; i < m; i++) {
-    for (int j = 0; j < k / 4; j++) {
-      printf("%f ", sparse_matrix.residual_values[i * k / 4 + j]);
+  printf("a: (residual)\n");
+  for (int i = 0; i < sparse_matrix.num_blocks; i++) {
+    for (int j = 0; j < sparse_matrix.residual_max; j++) {
+      printf("%x ", sparse_matrix.residual[i * sparse_matrix.residual_max + j]);
     }
-    puts("");
+    printf("\n");
   }
   printf("\n");
 
-  printf("\n");
   printf("b: (host)\n");
   for (int i = 0; i < k; i++) {
     for (int j = 0; j < n; j++) {
@@ -105,12 +108,12 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 64, 1, 1, 1>(
-      sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
-      sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
+  wgspmm<m, n, k, 32, 1, 1, 1>(
       sparse_matrix_gpu.metas, sparse_matrix_gpu.values,
-      sparse_matrix_gpu.residual_metas, sparse_matrix_gpu.residual_values,
-      dense_gpu, output_gpu);
+      sparse_matrix_gpu.n_reserve, sparse_matrix_gpu.reserve,
+      sparse_matrix_gpu.residual_max, sparse_matrix_gpu.residual_metas,
+      sparse_matrix_gpu.residual, sparse_matrix_gpu.nnz_max,
+      sparse_matrix_gpu.row, sparse_matrix_gpu.col_val, dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,

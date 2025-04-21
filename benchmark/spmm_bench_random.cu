@@ -240,11 +240,12 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     timer.start();
 
     wgspmm<m, n, k, n, 2, 1, 2>(
-        sparse_matrix_gpu.nnz_max, sparse_matrix_gpu.row,
-        sparse_matrix_gpu.col_val, sparse_matrix_gpu.reserve,
         sparse_matrix_gpu.metas, sparse_matrix_gpu.values,
-        sparse_matrix_gpu.residual_metas, sparse_matrix_gpu.residual_values,
-        dense_gpu, output_gpu);
+        sparse_matrix_gpu.n_reserve, sparse_matrix_gpu.reserve,
+        sparse_matrix_gpu.residual_max, sparse_matrix_gpu.residual_metas,
+        sparse_matrix_gpu.residual, sparse_matrix_gpu.nnz_max,
+        sparse_matrix_gpu.row, sparse_matrix_gpu.col_val, dense_gpu,
+        output_gpu);
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);
