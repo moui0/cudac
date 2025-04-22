@@ -340,27 +340,23 @@ __global__ void wgspmm(
         }
         // reserve
         auto row_idx = threadIdx.x / 2;
-        for (int i = 0; i < n_reserve; i++) {
-          uint64_t reserve = *(smem_reserve[s] + row_idx * n_reserve + i);
-          if (!reserve)
+        uint64_t reserve = *(smem_reserve[s] + threadIdx.x);
+        for (int k = 0; k < 5; k++) {  // 64 / 12 = 5
+          /*
+           * | 11 | 10 .. 5 | 4 .. 0 |
+           * |idx | src     | dst    |
+           */
+          uint16_t zone = (reserve >> 12 * k) & 0xfff;
+          if (!zone)
             break;
-          for (int k = threadIdx.x % 2; k < 5; k += 2) {  // 64 / 12 = 5
-            /*
-             * | 11 | 10 .. 5 | 4 .. 0 |
-             * |idx | src     | dst    |
-             */
-            uint16_t zone = (reserve >> 12 * k) & 0xfff;
-            if (!zone)
-              break;
-            uint8_t dst = zone & 0x1f;
-            uint8_t src = (zone >> 5) & 0x3f;
-            auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                smem_a[s], row_idx * Config::BLOCK_K_HALF + src);
-            *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                smem_residual_a, row_idx * Config::BLOCK_K / 4 + dst) = *ptr;
-            // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
-            *ptr = __ushort_as_half(0);  // TODO 0
-          }
+          uint8_t dst = zone & 0x1f;
+          uint8_t src = (zone >> 5) & 0x3f;
+          auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+              smem_a[s], row_idx * Config::BLOCK_K_HALF + src);
+          *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+              smem_residual_a, row_idx * Config::BLOCK_K / 4 + dst) = *ptr;
+          // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
+          *ptr = __ushort_as_half(0);  // TODO 0
         }
         // residual
         for (int i = threadIdx.x; i < residual_max;

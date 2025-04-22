@@ -1486,7 +1486,7 @@ void SparseMatrix::Preprocess(int _n_reserve, int block_m, int block_k, int M, i
           auto dst = redundant_to_residual_idx[redundant_idx.back()] % (block_k / 4);
           CHECK(dst < K); // 5 bits
 
-          (_reserves[block_idx].back() <<= 12) |= (idx % 2 << 11) | (src << 5) | dst;
+          (_reserves[block_idx].back() <<= 12) |= (1 << 11) | (src << 5) | dst;
           _values[idx] = dense[redundant_idx.back()];
 
           spare_idx.pop_back();

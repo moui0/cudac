@@ -222,8 +222,8 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
   std::mt19937 generator(std::random_device{}());
   SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::RANDOM_UNIFORM,
                                   generator, SPC::IDENTITY, 0);
-  sparse_matrix.Preprocess(1, 128);
-  printf("%d\n", sparse_matrix.nnz_max);
+  sparse_matrix.Preprocess(2, 128);
+  printf("%d %d\n", sparse_matrix.nnz_max, sparse_matrix.residual_max);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::Matrix dense_matrix(k, n, generator);
   SPC::Matrix output_matrix(m, n, generator);
@@ -258,11 +258,11 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
 }
 
 // BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
 // BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_SpInfer)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_SpInfer)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_WGSpMM)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();
