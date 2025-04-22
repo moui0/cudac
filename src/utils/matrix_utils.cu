@@ -1553,7 +1553,7 @@ void SparseMatrix::Preprocess(int _n_reserve, int block_m, int block_k, int M, i
     memcpy(row + i * block_m, _row[i].data(), sizeof(uint16_t) * block_m);
     memcpy(col_val + i * nnz_max, _col_val[i].data(), sizeof(uint32_t) * nnz_max);
     memcpy(residual + i * residual_max, _residual[i].data(), sizeof(uint32_t) * residual_max);
-    memcpy(reserve + i * n_reserve, _reserves[i].data(), sizeof(uint64_t) * block_m * n_reserve);
+    memcpy(reserve + i * block_m * n_reserve, _reserves[i].data(), sizeof(uint64_t) * block_m * n_reserve);
   }
 }
 

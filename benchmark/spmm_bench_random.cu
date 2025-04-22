@@ -222,7 +222,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
   std::mt19937 generator(std::random_device{}());
   SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::RANDOM_UNIFORM,
                                   generator, SPC::IDENTITY, 0);
-  sparse_matrix.Preprocess(128);
+  sparse_matrix.Preprocess(1, 128);
   printf("%d\n", sparse_matrix.nnz_max);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
   SPC::Matrix dense_matrix(k, n, generator);
