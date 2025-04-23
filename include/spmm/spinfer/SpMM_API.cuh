@@ -64,6 +64,7 @@ extern "C" void Our_GenSparseMatrixBinFile(char* DenseMatrixFileName,
 
 class SpInfer {
     int m, n, k;
+    SPC::Matrix &output_matrix;
     SPC::CudaMatrix<half> *sparse_matrix_gpu_dense_form;
     SPC::CudaMatrix<half> *dense_matrix_gpu;
     SPC::CudaMatrix<half> *output_matrix_gpu;
@@ -75,15 +76,20 @@ class SpInfer {
     int* max_nnz_intilev3_gpu = nullptr;
     half* Reduction_Workspace_bitmapv3 = NULL;
     int Split_K;
+    bool transposed;
 
 public:
-    SpInfer(SPC::SparseMatrix &sparse_matrix, SPC::Matrix &dense_matrix, SPC::Matrix &output_matrix, int Split_K) : Split_K(Split_K) {
-        m = output_matrix.Rows();
-        n = output_matrix.Columns();
+    SpInfer(SPC::SparseMatrix &sparse_matrix, SPC::Matrix &dense_matrix, SPC::Matrix &output_matrix, int Split_K, bool transposed = false)
+        : output_matrix(output_matrix), Split_K(Split_K), transposed(transposed) {
+        if (!transposed) {
+            dense_matrix.Transpose();
+            output_matrix.Transpose();
+        }
+
+        m = output_matrix.Columns();
+        n = output_matrix.Rows();
         k = sparse_matrix.Columns();
 
-        dense_matrix.Transpose();
-        output_matrix.Transpose();
         sparse_matrix_gpu_dense_form = new SPC::CudaMatrix<half> (SPC::Matrix(sparse_matrix));
         dense_matrix_gpu = new SPC::CudaMatrix<half> (dense_matrix);
         output_matrix_gpu = new SPC::CudaMatrix<half> (output_matrix);
@@ -149,7 +155,7 @@ public:
         delete dense_matrix_gpu;
         delete output_matrix_gpu;
     }
-    void run() {
+    void call() {
         CUDA_CALL(
             SpMM_SplitK_API_bitmap_v3(
                 0,
@@ -168,9 +174,8 @@ public:
                 Split_K));
         CUDA_CALL(cudaDeviceSynchronize());
     }
-    SPC::Matrix* result() {
-        auto output = new SPC::Matrix(*output_matrix_gpu);
-        output->Transpose();
-        return output;
+    void result() {
+        output_matrix.InitFromCudaMatrix(*output_matrix_gpu);
+        if (!transposed) output_matrix.Transpose();
     }
 };

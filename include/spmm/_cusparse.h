@@ -5,10 +5,15 @@
 
 #include <cusparse.h>
 
-class SpMMCuSparse {
+class CuSparse {
  public:
-  SpMMCuSparse(SPC::CudaSparseMatrix<float>& a, SPC::CudaMatrix<float>& b,
-               SPC::CudaMatrix<float>& c) {
+  SPC::Matrix& output_matrix;
+  SPC::CudaSparseMatrix<float> a;
+  SPC::CudaMatrix<float> b;
+  SPC::CudaMatrix<float> c;
+  CuSparse(SPC::SparseMatrix& sparse, SPC::Matrix& dense,
+               SPC::Matrix& output)
+      : output_matrix(output), a(sparse), b(dense), c(output) {
     CUSPARSE_CALL(cusparseCreate(&handle));
     CUSPARSE_CALL(cusparseCreateCsr(
         &matA, a.Rows(), a.Columns(), a.Nonzeros(), a.RowOffsets(),
@@ -27,7 +32,7 @@ class SpMMCuSparse {
     CUDA_CALL(cudaMalloc(&dBuffer, bufferSize));
   }
 
-  ~SpMMCuSparse() {
+  ~CuSparse() {
     CUSPARSE_CALL(cusparseDestroySpMat(matA));
     CUSPARSE_CALL(cusparseDestroyDnMat(matB));
     CUSPARSE_CALL(cusparseDestroyDnMat(matC));
@@ -41,6 +46,8 @@ class SpMMCuSparse {
                                CUSPARSE_SPMM_ALG_DEFAULT, dBuffer));
   }
 
+  void result() { output_matrix.InitFromCudaMatrix(c); }
+
   cusparseHandle_t handle = nullptr;
   cusparseSpMatDescr_t matA;
   cusparseDnMatDescr_t matB, matC;
@@ -50,10 +57,11 @@ class SpMMCuSparse {
   float beta = 0.0f;
 };
 
-inline void spmm_cusparse(SPC::CudaSparseMatrix<float>& a,
-                          SPC::CudaMatrix<float>& b,
-                          SPC::CudaMatrix<float>& c) {
-  SpMMCuSparse(a, b, c).call();
+inline void spmm_cusparse(SPC::SparseMatrix& a, SPC::Matrix& b,
+                          SPC::Matrix& c) {
+  CuSparse cusparse(a, b, c);
+  cusparse.call();
+  cusparse.result();
 }
 
 #endif  // __SPMM_CUSPARSE_H__

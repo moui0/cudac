@@ -16,6 +16,7 @@
 #include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
 #include "utils/basic_utils.h"
+#include "utils/matrix_utils.h"
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast, uint32_t groups>
@@ -564,5 +565,39 @@ void wgspmm(uint32_t* metas, half* values, int n_reserve, uint64_t* reserve,
                                tma_b_desc, tma_d_desc););
   CUDA_CALL(cudaDeviceSynchronize());
 }
+
+template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
+          uint32_t multicast, uint32_t groups>
+class WGSpmm {
+ public:
+  SPC::Matrix& output_matrix;
+  SPC::CudaSparseMatrix<float>* sparse_matrix_gpu;
+  SPC::CudaMatrix<half>* dense_matrix_gpu;
+  SPC::CudaMatrix<half>* output_matrix_gpu;
+
+  WGSpmm(SPC::SparseMatrix& a, SPC::Matrix& b, SPC::Matrix& c, int n_reserve,
+         int block_m = 64 * groups)
+      : output_matrix(c) {
+    a.Preprocess(n_reserve, block_m);
+    sparse_matrix_gpu = new SPC::CudaSparseMatrix<float>(a);
+    dense_matrix_gpu = new SPC::CudaMatrix<half>(b);
+    output_matrix_gpu = new SPC::CudaMatrix<half>(output_matrix);
+  }
+  ~WGSpmm() {
+    delete sparse_matrix_gpu;
+    delete dense_matrix_gpu;
+    delete output_matrix_gpu;
+  }
+  void call() {
+    wgspmm<m, n, k, n, stages, multicast, groups>(
+        sparse_matrix_gpu->metas, sparse_matrix_gpu->values,
+        sparse_matrix_gpu->n_reserve, sparse_matrix_gpu->reserve,
+        sparse_matrix_gpu->residual_max, sparse_matrix_gpu->residual_metas,
+        sparse_matrix_gpu->residual, sparse_matrix_gpu->nnz_max,
+        sparse_matrix_gpu->row, sparse_matrix_gpu->col_val,
+        dense_matrix_gpu->Values(), output_matrix_gpu->Values());
+  }
+  void result() { output_matrix.InitFromCudaMatrix(*output_matrix_gpu); }
+};
 
 #endif  // __WGSPMM_H__

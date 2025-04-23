@@ -440,16 +440,16 @@ public:
 
   void Transpose();
 
+  template <typename Value>
+  void InitFromCudaMatrix(const CudaMatrix<Value> &matrix);
+  void InitFromSparseMatrix(const SparseMatrix &matrix);
+
 protected:
   // Matrix value storage.
   float *values_;
 
   // Matrix meta-data.
   int rows_, columns_;
-
-  template <typename Value>
-  void InitFromCudaMatrix(const CudaMatrix<Value> &matrix);
-  void InitFromSparseMatrix(const SparseMatrix &matrix);
 };
 
 /**
