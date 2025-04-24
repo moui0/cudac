@@ -69,7 +69,7 @@ STATIC_OBJ_DEF(cublas, new CuBLAS(sparse_matrix, dense_matrix_transposed,
                                   output_matrix_transposed, true));
 using WGSpmmBenchMark = WGSpmm<m, n, k, n, 2, 1, 2>;
 STATIC_OBJ_DEF(wgspmm, new WGSpmmBenchMark(sparse_matrix, dense_matrix,
-                                           output_matrix, 2));
+                                           output_matrix, 32));
 
 BENCHMARK_CUSTOM(BM_CuSPARSE, cusparse()->call());
 BENCHMARK_CUSTOM(BM_Sputnik, sputnik()->call());

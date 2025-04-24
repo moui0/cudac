@@ -22,7 +22,7 @@ int main() {
     }
     puts("");
   }
-  sparse_matrix.Preprocess();
+  sparse_matrix.Preprocess(16);
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
 
   half* dense = new half[k * n];

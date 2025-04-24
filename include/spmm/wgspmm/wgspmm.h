@@ -91,7 +91,7 @@ struct WGSpMMConfig {
 
 template <typename Config>
 __global__ void wgspmm(
-    int n_reserve, const uint64_t* __restrict__ reserve, int residual_max,
+    int n_reserve, const uint16_t* __restrict__ reserve, int residual_max,
     const uint32_t* __restrict__ residual, int nnz_max,
     const uint16_t* __restrict__ row, const uint32_t* __restrict__ col_val,
     const __grid_constant__ CUtensorMap tensor_map_meta,
@@ -148,8 +148,8 @@ __global__ void wgspmm(
                   Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
   DEFINE_SMEM_PTR(Barrier, empty_barriers, offset,
                   Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
-  DEFINE_SMEM_PTR(uint64_t, smem_reserve, offset,
-                  Config::BLOCK_M * n_reserve * sizeof(uint64_t));
+  DEFINE_SMEM_PTR(uint16_t, smem_reserve, offset,
+                  Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
   DEFINE_SMEM_PTR(uint16_t, smem_row, offset,
                   Config::BLOCK_M * sizeof(uint16_t))
   DEFINE_SMEM_PTR(uint32_t, smem_colval, offset, nnz_max * sizeof(uint32_t))
@@ -234,8 +234,9 @@ __global__ void wgspmm(
               n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
 
           cute::SM90_BULK_COPY_G2S::copy(
-              reserve + Config::BLOCK_M * n_reserve * block_idx, _full_barrier,
-              smem_reserve[s], Config::BLOCK_M * n_reserve * sizeof(uint64_t));
+              reserve + Config::BLOCK_M / 4 * n_reserve * block_idx,
+              _full_barrier, smem_reserve[s],
+              Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
           cute::SM90_BULK_COPY_G2S::copy(row + Config::BLOCK_M * block_idx,
                                          _full_barrier, smem_row[s],
                                          Config::BLOCK_M * sizeof(uint16_t));
@@ -251,7 +252,7 @@ __global__ void wgspmm(
               Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE +
               Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
               Config::SMEM_B_SIZE_PER_STAGE +
-              Config::BLOCK_M * n_reserve * sizeof(uint64_t) +
+              Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t) +
               Config::BLOCK_M * sizeof(uint16_t) + nnz_max * sizeof(uint32_t) +
               residual_max * sizeof(uint32_t));
         }
@@ -340,25 +341,30 @@ __global__ void wgspmm(
           _smem_residual_a[i] = 0;
         }
         // reserve
-        auto row_idx = threadIdx.x / 2;
-        uint64_t reserve = *(smem_reserve[s] + threadIdx.x);
-        for (int k = 0; k < 5; k++) {  // 64 / 12 = 5
-          /*
-           * | 11 | 10 .. 5 | 4 .. 0 |
-           * |idx | src     | dst    |
-           */
-          uint16_t zone = (reserve >> 12 * k) & 0xfff;
-          if (!zone)
-            break;
-          uint8_t dst = zone & 0x1f;
-          uint8_t src = (zone >> 5) & 0x3f;
-          auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-              smem_a[s], row_idx * Config::BLOCK_K_HALF + src);
-          *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-              smem_residual_a, row_idx * Config::BLOCK_K / 4 + dst) = *ptr;
-          // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
-          *ptr = __ushort_as_half(0);  // TODO 0
+        auto start_row_idx = threadIdx.x / 8 * 4;
+        for (int i = 0; i < n_reserve / 16; i++) {
+          auto reserve = *(reinterpret_cast<uint32_t*>(smem_reserve[s]) +
+                           threadIdx.x * (n_reserve / 16) + i);
+          for (int j = 0; j < 2; j++) {
+            /*
+             * | 15 | 14 .. 7 | 6 .. 0 |
+             * | en | src     | dst    |
+             */
+            uint16_t zone = (reserve >> 16 * j) & 0xffff;
+            if (zone) {
+              uint8_t dst = zone & 0x7f;
+              uint8_t src = (zone >> 7) & 0xff;
+              auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                  smem_a[s], start_row_idx * Config::BLOCK_K_HALF + src);
+              *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                  smem_residual_a, start_row_idx * Config::BLOCK_K / 4 + dst) =
+                  *ptr;
+              // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
+              *ptr = __ushort_as_half(0);  // TODO 0
+            }
+          }
         }
+
         // residual
         for (int i = threadIdx.x; i < residual_max;
              i += Config::kNumComputeThreads) {
@@ -497,7 +503,7 @@ __global__ void wgspmm(
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast, uint32_t groups>
-void wgspmm(uint32_t* metas, half* values, int n_reserve, uint64_t* reserve,
+void wgspmm(uint32_t* metas, half* values, int n_reserve, uint16_t* reserve,
             int residual_max, uint32_t* residual_metas, uint32_t* residual,
             int nnz_max, uint16_t* row, uint32_t* col_val, half* dense,
             half* output) {
@@ -530,10 +536,10 @@ void wgspmm(uint32_t* metas, half* values, int n_reserve, uint64_t* reserve,
   int smem_size =
       Config::SMEM_SIZE +
       Config::kNumStages *
-          (Config::BLOCK_M * n_reserve * sizeof(uint64_t)  // reserve
-           + Config::BLOCK_M * sizeof(uint16_t)            // row
-           + nnz_max * sizeof(uint32_t)                    // col_val
-           + residual_max * sizeof(uint32_t)               // residual
+          (Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t)  // reserve
+           + Config::BLOCK_M * sizeof(uint16_t)                // row
+           + nnz_max * sizeof(uint32_t)                        // col_val
+           + residual_max * sizeof(uint32_t)                   // residual
            ) +
       Config::BLOCK_M * Config::BLOCK_K / 4 * sizeof(half);  // residual mma
   CHECK(smem_size <= 232448);
@@ -578,7 +584,9 @@ class WGSpmm {
   WGSpmm(SPC::SparseMatrix& a, SPC::Matrix& b, SPC::Matrix& c, int n_reserve,
          int block_m = 64 * groups)
       : output_matrix(c) {
+    CHECK(n_reserve >= 16 && n_reserve % 16 == 0);
     a.Preprocess(n_reserve, block_m);
+    printf("%d %d\n", a.nnz_max, a.residual_max);
     sparse_matrix_gpu = new SPC::CudaSparseMatrix<float>(a);
     dense_matrix_gpu = new SPC::CudaMatrix<half>(b);
     output_matrix_gpu = new SPC::CudaMatrix<half>(output_matrix);

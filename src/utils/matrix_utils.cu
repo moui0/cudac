@@ -726,7 +726,7 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     ALLOC_CPY(metas, sparse_matrix.metas, sparse_matrix.compressed_len / 16 * sizeof(uint32_t));
     // reserve
     n_reserve = sparse_matrix.n_reserve;
-    ALLOC_CPY(reserve, sparse_matrix.reserve, rows_ * (columns_ / sparse_matrix.block_k) * sparse_matrix.n_reserve * sizeof(uint64_t));
+    ALLOC_CPY(reserve, sparse_matrix.reserve, rows_ / 4 * (columns_ / sparse_matrix.block_k) * sparse_matrix.n_reserve * sizeof(uint16_t));
     // residual mma
     ALLOC_CPY(residual_metas, sparse_matrix.residual_metas, sparse_matrix.compressed_len / 32 * sizeof(uint32_t));
   }
@@ -1387,140 +1387,167 @@ void SparseMatrix::Preprocess(int _n_reserve, int block_m, int block_k, int M, i
   std::vector<std::vector<uint16_t>> _row(num_blocks);
   std::vector<std::vector<uint32_t>> _col_val(num_blocks);
   std::vector<std::vector<uint32_t>> _residual(num_blocks);
-  std::vector<std::vector<uint64_t>> _reserves(num_blocks);
-  for (int i = 0; i < rows_; i++) {
-    std::vector<float> dense(columns_);
-    auto start = row_offsets_[i];
-    auto end = row_offsets_[i + 1];
-    for (auto j = start; j < end; j++) {
-      dense[column_indices_[j]] = values_[j];
+  std::vector<std::vector<uint16_t>> _reserves(num_blocks, std::vector<uint16_t>(block_m / 4 * n_reserve));
+
+  for (int row_group_start = 0; row_group_start < rows_; row_group_start += 4) {
+    auto block_num_row = columns_ / block_k;
+    std::vector<std::vector<int>> spare_idx(block_num_row);
+    std::vector<std::vector<int>> redundant_idx(block_num_row);
+    std::vector<std::unordered_map<int, float>> redundant_to_value(block_num_row);
+    std::vector<std::unordered_map<int, std::pair<int, int>>> spare_to_value_idx(block_num_row);
+    std::vector<std::unordered_map<int, int>> redundant_to_residual_idx(block_num_row);
+    std::vector<std::vector<float>> _values(4);
+
+    for (int i = row_group_start; i < row_group_start + 4; i++) {
+      std::vector<float> dense(columns_);
+      auto start = row_offsets_[i];
+      auto end = row_offsets_[i + 1];
+      for (auto j = start; j < end; j++) {
+        dense[column_indices_[j]] = values_[j];
+      }
+
+      std::vector<uint16_t> _metas;
+      std::vector<uint16_t> _residual_metas;
+      
+      for (int k_start = 0; k_start < columns_; k_start += block_k) {
+        // csr
+        std::vector<int> csr_idx;
+        for (int group_start = k_start; group_start < k_start + block_k; group_start += 2 * K) {
+          // more than 6 nnzs of vector length 8
+          for (int vec_start = group_start; vec_start < group_start + 2 * K; vec_start += 8) {
+            for (int j = vec_start, nnz = 0; j < vec_start + 8; j++) {
+              if (fabs(dense[j]) > 1e-4 && ++nnz > 6) {
+                csr_idx.push_back(j);
+              }
+            }
+          }
+        }
+        auto block_idx = i / block_m * (columns_ / block_k) + k_start / block_k;
+        _row[block_idx].push_back((_row[block_idx].empty() ? 0 : _row[block_idx].back()) + csr_idx.size());
+        for (auto idx: csr_idx) {
+          _col_val[block_idx].push_back((idx % block_k << 16) | __half_as_ushort(__float2half(dense[idx])));
+          dense[idx] = 0;
+        }
+
+        auto block_idx_row = k_start / block_k;
+        for (int group_start = k_start; group_start < k_start + block_k; group_start += 16) {
+          _metas.push_back(0);
+          for (int vec_start = group_start; vec_start < group_start + 16; vec_start += 4) {
+            for(int j = vec_start, nnz = 0; j < vec_start + 4; j++) {
+              auto row_group_idx = (i - row_group_start) * columns_ + j;
+              if (fabs(dense[j]) > 1e-4) {
+                if (nnz < 2) {
+                  _metas.back() |= (j % 4) << (2 * (_values[i % 4].size() % 2) + (vec_start - group_start));
+                  _values[i % 4].push_back(dense[j]);
+                } else {
+                  redundant_idx[block_idx_row].push_back(row_group_idx);
+                  redundant_to_value[block_idx_row][row_group_idx] = dense[j];
+                }
+                nnz++;
+              } else if (j - vec_start - nnz >= 2) {
+                spare_idx[block_idx_row].push_back(row_group_idx);
+                spare_to_value_idx[block_idx_row][row_group_idx] = {i % 4, _values[i % 4].size()};
+                _metas.back() |= (j % 4) << (2 * (_values[i % 4].size() % 2) + (vec_start - group_start));
+                _values[i % 4].push_back(0);
+              }
+            }
+          }
+        }
+
+        for (int group_start = k_start; group_start < k_start + block_k; group_start += 32) {
+          _residual_metas.push_back(0);
+          for (int vec_start = group_start; vec_start < group_start + 32; vec_start += 8) {
+            auto row_group_idx = (i - row_group_start) * columns_ + vec_start;
+            auto start = std::lower_bound(redundant_idx[block_idx_row].begin(), redundant_idx[block_idx_row].end(), row_group_idx);
+            auto end = std::lower_bound(redundant_idx[block_idx_row].begin(), redundant_idx[block_idx_row].end(), row_group_idx + 8);
+            CHECK(end - start <= 2);
+
+            int cnt = 0;
+            for (auto it = start; it != end; it++) {
+              int idx = *it % 8; // 8x+2, 8x+3, 8x+6, 8x+7 -> 2, 3, 6, 7
+              idx = idx < 4 ? idx - 2 : idx - 4; // 2, 3, 6, 7 -> 0, 1, 2, 3
+              if (idx - (it - start) > 2) {
+                _residual_metas.back() |= (idx - 1) << (2 * cnt++ + (vec_start - group_start) / 2);
+              }
+              redundant_to_residual_idx[block_idx_row][*it] = (i - row_group_start) * columns_ + vec_start / 8 * 2 + cnt;
+              _residual_metas.back() |= idx << (2 * cnt++ + (vec_start - group_start) / 2);
+            }
+            if (cnt == 0) _residual_metas.back() |= 2 << (2 * cnt++ + (vec_start - group_start) / 2);
+            if (cnt == 1) _residual_metas.back() |= 3 << (2 * cnt++ + (vec_start - group_start) / 2);
+            CHECK(cnt == 2);
+          }
+        }
+      }
+
+      // copy to fields
+      CHECK(_metas.size() == columns_ / 16);
+      for (int j = 0; j < _metas.size(); j++) {
+        if (i % 16 < 8) {
+          metas[(i / 16 * 8 + i % 8) * columns_ / 16 + j] = _metas[j];
+        } else { 
+          metas[(i / 16 * 8 + i % 8) * columns_ / 16 + j] |= _metas[j] << 16;
+        }
+      }
+      CHECK(_residual_metas.size() == columns_ / 32);
+      for (int j = 0; j < _residual_metas.size(); j++) {
+        if (i % 16 < 8) {
+          residual_metas[(i / 16 * 8 + i % 8) * columns_ / 32 + j] = _residual_metas[j];
+        } else {
+          residual_metas[(i / 16 * 8 + i % 8) * columns_ / 32 + j] |= _residual_metas[j] << 16;
+        }
+      }
     }
 
-    std::vector<float> _values;
-    std::vector<uint16_t> _metas;
-    std::vector<uint16_t> _residual_metas;
-
-    for (int k_start = 0; k_start < columns_; k_start += block_k) {
-      // csr
-      std::vector<int> csr_idx;
-      for (int group_start = k_start; group_start < k_start + block_k; group_start += 2 * K) {
-        // more than 6 nnzs of vector length 8
-        for (int vec_start = group_start; vec_start < group_start + 2 * K; vec_start += 8) {
-          for (int j = vec_start, nnz = 0; j < vec_start + 8; j++) {
-            if (fabs(dense[j]) > 1e-4 && ++nnz > 6) {
-              csr_idx.push_back(j);
-            }
-          }
-        }
-      }
-      auto block_idx = i / block_m * (columns_ / block_k) + k_start / block_k;
-      _row[block_idx].push_back((_row[block_idx].empty() ? 0 : _row[block_idx].back()) + csr_idx.size());
-      for (auto idx: csr_idx) {
-        _col_val[block_idx].push_back((idx % block_k << 16) | __half_as_ushort(__float2half(dense[idx])));
-        dense[idx] = 0;
-      }
-
-      std::vector<int> spare_idx, redundant_idx;
-      std::unordered_map<int, int> spare_to_value_idx;
-      for (int group_start = k_start; group_start < k_start + block_k; group_start += 16) {
-        _metas.push_back(0);
-        for (int vec_start = group_start; vec_start < group_start + 16; vec_start += 4) {
-          for(int j = vec_start, nnz = 0; j < vec_start + 4; j++) {
-            if (fabs(dense[j]) > 1e-4) {
-              if (nnz < 2) {
-                _metas.back() |= (j % 4) << (2 * (_values.size() % 2) + (vec_start - group_start));
-                _values.push_back(dense[j]);
-              } else {
-                redundant_idx.push_back(j);
-              }
-              nnz++;
-            } else if (j - vec_start - nnz >= 2) {
-              spare_idx.push_back(j);
-              spare_to_value_idx[j] = _values.size();
-              _metas.back() |= (j % 4) << (2 * (_values.size() % 2) + (vec_start - group_start));
-              _values.push_back(0);
-            }
-          }
-        }
-      }
-      
-      std::unordered_map<int, int> redundant_to_residual_idx;
-      for (int group_start = k_start; group_start < k_start + block_k; group_start += 32) {
-        _residual_metas.push_back(0);
-        for (int vec_start = group_start; vec_start < group_start + 32; vec_start += 8) {
-          auto start = std::lower_bound(redundant_idx.begin(), redundant_idx.end(), vec_start);
-          auto end = std::lower_bound(redundant_idx.begin(), redundant_idx.end(), vec_start + 8);
-          CHECK(end - start <= 2);
-
-          int cnt = 0;
-          for (auto it = start; it != end; it++) {
-            int idx = *it % 8; // 8x+2, 8x+3, 8x+6, 8x+7 -> 2, 3, 6, 7
-            idx = idx < 4 ? idx - 2 : idx - 4; // 2, 3, 6, 7 -> 0, 1, 2, 3
-            if (idx - (it - start) > 2) {
-              _residual_metas.back() |= (idx - 1) << (2 * cnt++ + (vec_start - group_start) / 2);
-            }
-            redundant_to_residual_idx[*it] = vec_start / 8 * 2 + cnt;
-            _residual_metas.back() |= idx << (2 * cnt++ + (vec_start - group_start) / 2);
-          }
-          if (cnt == 0) _residual_metas.back() |= 2 << (2 * cnt++ + (vec_start - group_start) / 2);
-          if (cnt == 1) _residual_metas.back() |= 3 << (2 * cnt++ + (vec_start - group_start) / 2);
-          CHECK(cnt == 2);
-        }
-      }
-
+    for (auto block_idx_row = 0; block_idx_row < block_num_row; block_idx_row++) {
+      auto block_idx = row_group_start / block_m * block_num_row + block_idx_row;
+      auto &_spare_idx = spare_idx[block_idx_row];
+      auto &_redundant_idx = redundant_idx[block_idx_row];
+      auto &_redundant_to_value = redundant_to_value[block_idx_row];
+      auto &_spare_to_value_idx = spare_to_value_idx[block_idx_row];
+      auto &_redundant_to_residual_idx = redundant_to_residual_idx[block_idx_row];
       // reserve
       for (int j = 0; j < n_reserve; j++) {
-        _reserves[block_idx].push_back(0);
-        for (int k = 0; k < 5; k++) { // 64 / 12 = 5
-          if (spare_idx.empty() || redundant_idx.empty()) break;
-          
-          CHECK(spare_idx.back() % 4 >= 2);
-          CHECK(redundant_idx.back() % 4 >= 2);
+        if (_spare_idx.empty() || _redundant_idx.empty()) break;
 
-          auto idx = spare_to_value_idx[spare_idx.back()];
+        CHECK(_spare_idx.back() % 4 >= 2);
+        CHECK(_redundant_idx.back() % 4 >= 2);
 
-          auto src = spare_idx.back() % block_k;
-          src = (src - 2) / 2 + (src % 2); // 4x+2, 4x+3 -> 2x, 2x+1
-          CHECK(src < block_k / 2); // 6 bits
+        auto src_row = _spare_idx.back() / columns_;
+        auto src_col = _spare_idx.back() % columns_ % block_k;
+        src_col = (src_col - 2) / 2 + (src_col % 2);
+        CHECK(src_row < 4);
+        CHECK(src_col < block_k / 2);
+        auto src = src_row * (block_k / 2) + src_col; // 8 bits
+        
+        auto dst_row = _redundant_to_residual_idx[_redundant_idx.back()] / columns_;
+        auto dst_col = _redundant_to_residual_idx[_redundant_idx.back()] % columns_ % (block_k / 4);
+        CHECK(dst_row < 4);
+        CHECK(dst_col < K);
+        auto dst = dst_row * K + dst_col; // 7 bits
 
-          auto dst = redundant_to_residual_idx[redundant_idx.back()] % (block_k / 4);
-          CHECK(dst < K); // 5 bits
-
-          (_reserves[block_idx].back() <<= 12) |= (1 << 11) | (src << 5) | dst;
-          _values[idx] = dense[redundant_idx.back()];
-
-          spare_idx.pop_back();
-          redundant_idx.pop_back();
-        }
+        // printf("[%d]: %d -> %d %f\n", row_group_start, src, dst, _redundant_to_value[_redundant_idx.back()]);
+        _reserves[block_idx][row_group_start % block_m / 4 * n_reserve + j] = (1 << 15) | (src << 7) | dst;
+        auto [r, c] = _spare_to_value_idx[_spare_idx.back()];
+        _values[r][c] = _redundant_to_value[_redundant_idx.back()];
+        _spare_idx.pop_back();
+        _redundant_idx.pop_back();
       }
 
       // residual
-      while (!redundant_idx.empty()) {
-        auto idx = redundant_to_residual_idx[redundant_idx.back()] % (block_k / 4);
-        CHECK(idx < K);
-        idx += i % block_m * (block_k / 4);
-        _residual[block_idx].push_back((idx << 16) | __half_as_ushort(__float2half(dense[redundant_idx.back()])));
-        redundant_idx.pop_back();
+      while (!_redundant_idx.empty()) {
+        auto r = _redundant_to_residual_idx[_redundant_idx.back()] / columns_;
+        auto c = _redundant_to_residual_idx[_redundant_idx.back()] % columns_ % (block_k / 4);
+        CHECK(r < 4);
+        CHECK(c < K);
+        auto idx = (row_group_start + r) % block_m * (block_k / 4) + c;
+        CHECK(_redundant_to_value.find(_redundant_idx.back()) != _redundant_to_value.end());
+        _residual[block_idx].push_back((idx << 16) | __half_as_ushort(__float2half(_redundant_to_value[_redundant_idx.back()])));
+        _redundant_idx.pop_back();
       }
-    }
 
-    // copy to fields
-    CHECK(_values.size() == columns_ / 2);
-    memcpy(values + i * columns_ / 2, &_values[0], sizeof(float) * columns_ / 2);
-    CHECK(_metas.size() == columns_ / 16);
-    for (int j = 0; j < _metas.size(); j++) {
-      if (i % 16 < 8) {
-        metas[(i / 16 * 8 + i % 8) * columns_ / 16 + j] = _metas[j];
-      } else { 
-        metas[(i / 16 * 8 + i % 8) * columns_ / 16 + j] |= _metas[j] << 16;
-      }
-    }
-    CHECK(_residual_metas.size() == columns_ / 32);
-    for (int j = 0; j < _residual_metas.size(); j++) {
-      if (i % 16 < 8) {
-        residual_metas[(i / 16 * 8 + i % 8) * columns_ / 32 + j] = _residual_metas[j];
-      } else {
-        residual_metas[(i / 16 * 8 + i % 8) * columns_ / 32 + j] |= _residual_metas[j] << 16;
+      for (int i = 0; i < 4; i++){ 
+        CHECK(_values[i].size() == columns_ / 2);
+        memcpy(values + (i + row_group_start) * columns_ / 2, &_values[i][0], sizeof(float) * columns_ / 2);
       }
     }
   }
@@ -1539,7 +1566,7 @@ void SparseMatrix::Preprocess(int _n_reserve, int block_m, int block_k, int M, i
   row = new uint16_t[num_blocks * block_m];
   col_val = new uint32_t[num_blocks * nnz_max];
   residual = new uint32_t[num_blocks * residual_max];
-  reserve = new uint64_t[num_blocks * block_m * n_reserve];
+  reserve = new uint16_t[num_blocks * block_m / 4 * n_reserve];
   memset(residual, 0, num_blocks * residual_max * sizeof(uint32_t));
   for (int i = 0; i < num_blocks; i++) {
     CHECK(_row[i].size() == block_m);
@@ -1553,7 +1580,7 @@ void SparseMatrix::Preprocess(int _n_reserve, int block_m, int block_k, int M, i
     memcpy(row + i * block_m, _row[i].data(), sizeof(uint16_t) * block_m);
     memcpy(col_val + i * nnz_max, _col_val[i].data(), sizeof(uint32_t) * nnz_max);
     memcpy(residual + i * residual_max, _residual[i].data(), sizeof(uint32_t) * residual_max);
-    memcpy(reserve + i * block_m * n_reserve, _reserves[i].data(), sizeof(uint64_t) * block_m * n_reserve);
+    memcpy(reserve + i * block_m / 4 * n_reserve, _reserves[i].data(), sizeof(uint16_t) * block_m / 4 * n_reserve);
   }
 }
 

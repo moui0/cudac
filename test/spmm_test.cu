@@ -46,7 +46,7 @@ class SpMMTest : public ::testing::Test {
 constexpr int m = 1024;
 constexpr int k = 1024;
 constexpr int n = 32;
-constexpr int nnz = static_cast<int>(m * k * 0.25);
+constexpr int nnz = static_cast<int>(m * k * 0.5);
 
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
@@ -84,7 +84,7 @@ TEST_F(SpMMTest1, SpInfer) {
 
 TEST_F(SpMMTest1, WGSpMM) {
   WGSpmm<m, n, k, 32, 2, 1, 2> wgspmm(sparse_matrix, dense_matrix,
-                                      output_matrix, 2);
+                                      output_matrix, 32);
   wgspmm.call();
   wgspmm.result();
 

@@ -210,7 +210,7 @@ public:
   uint32_t *metas = nullptr;
   // reserve
   int n_reserve = 0;
-  uint64_t *reserve = nullptr;
+  uint16_t *reserve = nullptr;
   // residual mma
   int residual_max = 0;
   uint32_t *residual = nullptr;
@@ -364,7 +364,7 @@ public:
   uint32_t *metas = nullptr;
   // reserve
   int n_reserve = 0;
-  uint64_t *reserve = nullptr;
+  uint16_t *reserve = nullptr;
   // residual mma
   int residual_max = 0;
   uint32_t *residual = nullptr;
