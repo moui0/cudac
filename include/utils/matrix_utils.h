@@ -217,7 +217,7 @@ public:
   uint32_t *residual_metas = nullptr;
   // csr
   int nnz_max = 0;
-  uint16_t *row = nullptr;
+  uint32_t *row = nullptr;
   uint32_t *col_val = nullptr;
 
 protected:
@@ -371,7 +371,7 @@ public:
   uint32_t *residual_metas = nullptr;
   // csr
   int nnz_max = 0;
-  uint16_t *row = nullptr;
+  uint32_t *row = nullptr;
   uint32_t *col_val = nullptr;
 
 protected:

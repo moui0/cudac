@@ -729,13 +729,12 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     ALLOC_CPY(reserve, sparse_matrix.reserve, rows_ / 4 * (columns_ / sparse_matrix.block_k) * sparse_matrix.n_reserve * sizeof(uint16_t));
     // residual mma
     ALLOC_CPY(residual_metas, sparse_matrix.residual_metas, sparse_matrix.compressed_len / 32 * sizeof(uint32_t));
+    // csr
+    ALLOC_CPY(row, sparse_matrix.row, (rows_ + 1) * sizeof(uint32_t));
+    ALLOC_CPY(col_val, sparse_matrix.col_val, sparse_matrix.row[rows_] * sizeof(uint32_t));
   }
   residual_max = sparse_matrix.residual_max;
   ALLOC_CPY(residual, sparse_matrix.residual, sparse_matrix.num_blocks * residual_max * sizeof(uint32_t));
-  // csr
-  nnz_max = sparse_matrix.nnz_max;
-  ALLOC_CPY(row, sparse_matrix.row, sparse_matrix.num_blocks * sparse_matrix.block_m * sizeof(uint16_t));
-  ALLOC_CPY(col_val, sparse_matrix.col_val, sparse_matrix.num_blocks * nnz_max * sizeof(uint32_t));
 }
 
 Matrix::Matrix(int rows, int columns, std::mt19937 &generator) {
@@ -1552,33 +1551,43 @@ void SparseMatrix::Preprocess(int _n_reserve, int block_m, int block_k, int M, i
     }
   }
 
+  std::vector<uint32_t> __row(rows_ + 1);
+  std::vector<uint32_t> __col_val;
+  for (int i = 0; i < rows_; i++) {
+    for (int block_row_idx = 0; block_row_idx < columns_ / block_k; block_row_idx++) {
+      int block_idx = i / block_m * columns_ / block_k + block_row_idx;
+      int row_idx = i % block_m;
+      auto start = row_idx ? _row[block_idx][row_idx - 1] : 0;
+      auto end = _row[block_idx][row_idx];
+      __row[i + 1] += end - start;
+      for (int k = start; k < end; k++) {
+        auto x = _col_val[block_idx][k];
+        __col_val.push_back((((x >> 16) + block_row_idx * block_k) << 16) | (x & 0xffff));
+      }
+    }
+    __row[i + 1] += __row[i];
+  }
+  CHECK(__row.back() == __col_val.size());
+  row = new uint32_t[rows_ + 1];
+  col_val = new uint32_t[__col_val.size() * sizeof(uint32_t)];
+  memcpy(row, __row.data(), sizeof(uint32_t) * __row.size());
+  memcpy(col_val, __col_val.data(), sizeof(uint32_t) * __col_val.size());
+
   this->block_k = block_k;
   this->block_m = block_m;
-  nnz_max = 0;
   residual_max = 0;
   for (int i = 0; i < num_blocks; i++) {
-    nnz_max = std::max(nnz_max, int(_col_val[i].size()));
     residual_max = std::max(residual_max, int(_residual[i].size()));
   }
-  nnz_max = (nnz_max + 3) / 4 * 4;
   residual_max = (residual_max + 3) / 4 * 4;
 
-  row = new uint16_t[num_blocks * block_m];
-  col_val = new uint32_t[num_blocks * nnz_max];
   residual = new uint32_t[num_blocks * residual_max];
   reserve = new uint16_t[num_blocks * block_m / 4 * n_reserve];
   memset(residual, 0, num_blocks * residual_max * sizeof(uint32_t));
   for (int i = 0; i < num_blocks; i++) {
-    CHECK(_row[i].size() == block_m);
-    CHECK(_row[i].back() == _col_val[i].size());
-    if (_col_val[i].size() < nnz_max) {
-      _col_val[i].resize(nnz_max, 0);
-    }
     if (_residual[i].size() < residual_max) {
       _residual[i].resize(residual_max, 0);
     }
-    memcpy(row + i * block_m, _row[i].data(), sizeof(uint16_t) * block_m);
-    memcpy(col_val + i * nnz_max, _col_val[i].data(), sizeof(uint32_t) * nnz_max);
     memcpy(residual + i * residual_max, _residual[i].data(), sizeof(uint32_t) * residual_max);
     memcpy(reserve + i * block_m / 4 * n_reserve, _reserves[i].data(), sizeof(uint16_t) * block_m / 4 * n_reserve);
   }

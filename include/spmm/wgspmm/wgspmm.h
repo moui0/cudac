@@ -91,9 +91,10 @@ struct WGSpMMConfig {
 
 template <typename Config>
 __global__ void wgspmm(
-    int n_reserve, const uint16_t* __restrict__ reserve, int residual_max,
+    const half* __restrict__ dense, int n_reserve,
+    const uint16_t* __restrict__ reserve, int residual_max,
     const uint32_t* __restrict__ residual, int nnz_max,
-    const uint16_t* __restrict__ row, const uint32_t* __restrict__ col_val,
+    const uint32_t* __restrict__ row, const uint32_t* __restrict__ col_val,
     const __grid_constant__ CUtensorMap tensor_map_meta,
     const __grid_constant__ CUtensorMap tensor_map_a,
     const __grid_constant__ CUtensorMap tensor_map_residual_meta,
@@ -150,9 +151,6 @@ __global__ void wgspmm(
                   Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
   DEFINE_SMEM_PTR(uint16_t, smem_reserve, offset,
                   Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
-  DEFINE_SMEM_PTR(uint16_t, smem_row, offset,
-                  Config::BLOCK_M * sizeof(uint16_t))
-  DEFINE_SMEM_PTR(uint32_t, smem_colval, offset, nnz_max * sizeof(uint32_t))
   DEFINE_SMEM_PTR(uint32_t, smem_residual, offset,
                   residual_max * sizeof(uint32_t))
 
@@ -237,12 +235,6 @@ __global__ void wgspmm(
               reserve + Config::BLOCK_M / 4 * n_reserve * block_idx,
               _full_barrier, smem_reserve[s],
               Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
-          cute::SM90_BULK_COPY_G2S::copy(row + Config::BLOCK_M * block_idx,
-                                         _full_barrier, smem_row[s],
-                                         Config::BLOCK_M * sizeof(uint16_t));
-          cute::SM90_BULK_COPY_G2S::copy(col_val + nnz_max * block_idx,
-                                         _full_barrier, smem_colval[s],
-                                         nnz_max * sizeof(uint32_t));
           cute::SM90_BULK_COPY_G2S::copy(residual + residual_max * block_idx,
                                          _full_barrier, smem_residual[s],
                                          residual_max * sizeof(uint32_t));
@@ -253,7 +245,6 @@ __global__ void wgspmm(
               Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
               Config::SMEM_B_SIZE_PER_STAGE +
               Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t) +
-              Config::BLOCK_M * sizeof(uint16_t) + nnz_max * sizeof(uint32_t) +
               residual_max * sizeof(uint32_t));
         }
 
@@ -278,6 +269,15 @@ __global__ void wgspmm(
     // NOTES: use `__shfl_sync` to encourage NVCC to use unified registers
     const auto math_wg_idx = __shfl_sync(
         0xffffffff, threadIdx.x / Config::kNumComputeThreadsPerGroup, 0);
+
+    constexpr uint32_t ITER = ceil_div(Config::SHAPE_K, Config::BLOCK_K);
+
+    auto row_idx = m_block_idx * Config::BLOCK_M + warp_idx * 16 + lane_idx / 4;
+    uint32_t start[2] = {row[row_idx], row[row_idx + 8]};
+    uint32_t end[2] = {row[row_idx + 1], row[row_idx + 9]};
+    uint32_t num[2] = {(end[0] - start[0]) / ITER, (end[1] - start[1]) / ITER};
+    int32_t cnt[2] = {end[0] - start[0] - num[0] * ITER,
+                      end[1] - start[1] - num[1] * ITER};
 
     // Compute warpgroup
     float accum[Config::kNumAccum] = {};
@@ -309,23 +309,20 @@ __global__ void wgspmm(
       for (int s = 0; s < kNumInnerStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
 
-        // csr
-        const uint16_t* _row = smem_row[s];
-        auto _colval = smem_colval[s];
 #pragma unroll
         for (int i = 0; i < 2; i++) {
-          auto row_idx = (warp_idx * 16 + 8 * i + lane_idx / 4);
-          auto start = row_idx == 0 ? 0 : _row[row_idx - 1];
-          auto end = _row[row_idx];
-          for (int k = start; k < end; k++) {
-            auto cv = _colval[k];
-            auto col = (cv >> 16) & 0x7f;
-            auto val = __ushort_as_half(cv & 0xffff);
+          auto _num = cnt[i]-- > 0 ? num[i] + 1 : num[i];
+
+          for (int j = 0; j < _num; j++) {
+            auto x = col_val[start[i]++];
+            uint16_t col = x >> 16;
+            half val = __ushort_as_half(x & 0xffff);
+            auto _dense = reinterpret_cast<const half2*>(
+                dense + col * Config::SHAPE_N + n_block_idx * Config::BLOCK_N +
+                lane_idx % 4 * 2);
 #pragma unroll
             for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              auto dense2 = load_smem_swizzle<half2, CU_TENSOR_MAP_SWIZZLE_64B>(
-                  reinterpret_cast<half2*>(smem_b[s]),
-                  (col * Config::BLOCK_N + n_idx * 8 + lane_idx % 4 * 2) / 2);
+              auto dense2 = *(_dense + n_idx * 4);
               haccum[n_idx * 4 + i * 2] += val * dense2.x;
               haccum[n_idx * 4 + i * 2 + 1] += val * dense2.y;
             }
@@ -505,7 +502,7 @@ template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast, uint32_t groups>
 void wgspmm(uint32_t* metas, half* values, int n_reserve, uint16_t* reserve,
             int residual_max, uint32_t* residual_metas, uint32_t* residual,
-            int nnz_max, uint16_t* row, uint32_t* col_val, half* dense,
+            int nnz_max, uint32_t* row, uint32_t* col_val, half* dense,
             half* output) {
   using Config = WGSpMMConfig<m, n, k, N, stages, multicast, groups>;
 
@@ -537,8 +534,6 @@ void wgspmm(uint32_t* metas, half* values, int n_reserve, uint16_t* reserve,
       Config::SMEM_SIZE +
       Config::kNumStages *
           (Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t)  // reserve
-           + Config::BLOCK_M * sizeof(uint16_t)                // row
-           + nnz_max * sizeof(uint32_t)                        // col_val
            + residual_max * sizeof(uint32_t)                   // residual
            ) +
       Config::BLOCK_M * Config::BLOCK_K / 4 * sizeof(half);  // residual mma
@@ -564,7 +559,7 @@ void wgspmm(uint32_t* metas, half* values, int n_reserve, uint16_t* reserve,
   config.numAttrs = 1;
 
   // Launch
-  CUDA_CALL(cudaLaunchKernelEx(&config, kernel, n_reserve, reserve,
+  CUDA_CALL(cudaLaunchKernelEx(&config, kernel, dense, n_reserve, reserve,
                                residual_max, residual, nnz_max, row, col_val,
                                tma_meta_desc, tma_a_desc,
                                tma_residual_meta_desc, tma_residual_b_desc,
