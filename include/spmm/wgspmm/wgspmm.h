@@ -271,13 +271,16 @@ __global__ void wgspmm(
         0xffffffff, threadIdx.x / Config::kNumComputeThreadsPerGroup, 0);
 
     constexpr uint32_t ITER = ceil_div(Config::SHAPE_K, Config::BLOCK_K);
+    constexpr uint32_t X = 3;
 
     auto row_idx = m_block_idx * Config::BLOCK_M + warp_idx * 16 + lane_idx / 4;
     uint32_t start[2] = {row[row_idx], row[row_idx + 8]};
     uint32_t end[2] = {row[row_idx + 1], row[row_idx + 9]};
     uint32_t num[2] = {(end[0] - start[0]) / ITER, (end[1] - start[1]) / ITER};
-    int32_t cnt[2] = {end[0] - start[0] - num[0] * ITER,
-                      end[1] - start[1] - num[1] * ITER};
+    int cnt[2] = {end[0] - start[0] - num[0] * ITER,
+                  end[1] - start[1] - num[1] * ITER};
+    half sparse[2][X] = {};
+    half2 dense2[2][X][Config::BLOCK_N / 8] = {};
 
     // Compute warpgroup
     float accum[Config::kNumAccum] = {};
@@ -312,19 +315,35 @@ __global__ void wgspmm(
 #pragma unroll
         for (int i = 0; i < 2; i++) {
           auto _num = cnt[i]-- > 0 ? num[i] + 1 : num[i];
-
-          for (int j = 0; j < _num; j++) {
+#pragma unroll
+          for (int j = 0; j < X; j++) {
+            if (j == _num)
+              break;
             auto x = col_val[start[i]++];
             uint16_t col = x >> 16;
-            half val = __ushort_as_half(x & 0xffff);
+            sparse[i][j] = __ushort_as_half(x & 0xffff);
             auto _dense = reinterpret_cast<const half2*>(
                 dense + col * Config::SHAPE_N + n_block_idx * Config::BLOCK_N +
                 lane_idx % 4 * 2);
 #pragma unroll
             for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              auto dense2 = *(_dense + n_idx * 4);
-              haccum[n_idx * 4 + i * 2] += val * dense2.x;
-              haccum[n_idx * 4 + i * 2 + 1] += val * dense2.y;
+              dense2[i][j][n_idx] = *(_dense + 4 * n_idx);
+            }
+          }
+        }
+
+#pragma unroll
+        for (int i = 0; i < 2; i++) {
+          auto _num = cnt[i] >= 0 ? num[i] + 1 : num[i];
+#pragma unroll
+          for (int j = 0; j < X; j++) {
+            if (j == _num)
+              break;
+#pragma unroll
+            for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
+              haccum[n_idx * 4 + i * 2] += sparse[i][j] * dense2[i][j][n_idx].x;
+              haccum[n_idx * 4 + i * 2 + 1] +=
+                  sparse[i][j] * dense2[i][j][n_idx].y;
             }
           }
         }
