@@ -52,7 +52,10 @@ struct WGSpMMConfig {
       BLOCK_N * BLOCK_K / 2 * sizeof(half);
   static constexpr uint32_t SMEM_B_SIZE_PER_STAGE =
       BLOCK_N * BLOCK_K * sizeof(half);
-  static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE = 2 * sizeof(uint64_t);
+
+  static constexpr uint32_t SMEM_BARRIER_COUNT = 16;
+  static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE =
+      2 * SMEM_BARRIER_COUNT * sizeof(uint64_t);
 
   static constexpr uint32_t SMEM_META_SIZE =
       kNumStages * SMEM_META_SIZE_PER_STAGE;
@@ -66,9 +69,16 @@ struct WGSpMMConfig {
   static constexpr uint32_t SMEM_BARRIER_SIZE =
       kNumStages * SMEM_BARRIER_SIZE_PER_STAGE;
 
+  static constexpr uint32_t X = 1;
+  static constexpr uint32_t SMEM_DENSE_SIZE_PER_STAGE =
+      X * BLOCK_M * BLOCK_N * sizeof(half);
+  static constexpr uint32_t SMEM_DENSE_SIZE =
+      kNumStages * SMEM_DENSE_SIZE_PER_STAGE;
+
   static constexpr uint32_t SMEM_SIZE_RAW =
       SMEM_META_SIZE + SMEM_A_SIZE + SMEM_RESIDUAL_META_SIZE +
-      SMEM_RESIDUAL_B_SIZE + SMEM_B_SIZE + SMEM_D_SIZE + SMEM_BARRIER_SIZE;
+      SMEM_RESIDUAL_B_SIZE + SMEM_B_SIZE + SMEM_D_SIZE + SMEM_BARRIER_SIZE +
+      SMEM_DENSE_SIZE;
   static constexpr uint32_t SMEM_SIZE =
       ceil_div(SMEM_SIZE_RAW, uint32_t(16)) * 16;
   static_assert(SMEM_SIZE <= 232448);
@@ -143,12 +153,13 @@ __global__ void wgspmm(
   DEFINE_SMEM_PTR(half, smem_residual_b, offset,
                   Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE)
   DEFINE_SMEM_PTR(uint32_t, smem_meta, offset, Config::SMEM_META_SIZE_PER_STAGE)
-  DEFINE_SMEM_PTR(uint32_t, smem_residual_meta, offset,
-                  Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE)
   DEFINE_SMEM_PTR(Barrier, full_barriers, offset,
                   Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
   DEFINE_SMEM_PTR(Barrier, empty_barriers, offset,
                   Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
+  DEFINE_SMEM_PTR(half, smem_dense, offset, Config::SMEM_DENSE_SIZE_PER_STAGE);
+  DEFINE_SMEM_PTR(uint32_t, smem_residual_meta, offset,
+                  Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE)
   DEFINE_SMEM_PTR(uint16_t, smem_reserve, offset,
                   Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
   DEFINE_SMEM_PTR(uint32_t, smem_residual, offset,
@@ -158,7 +169,7 @@ __global__ void wgspmm(
   static_assert(Config::kNumTMAMulticast <= 32, "Too many TMA multicast");
   if (threadIdx.x == Config::kNumComputeThreads) {
 #pragma unroll
-    for (int i = 0; i < Config::kNumStages; i++) {
+    for (int i = 0; i < Config::kNumStages * Config::SMEM_BARRIER_COUNT; i++) {
       full_barriers[i]->init(1);
       empty_barriers[i]->init(Config::kNumTMAMulticast *
                               Config::kNumComputeThreads / 32);
@@ -239,21 +250,29 @@ __global__ void wgspmm(
                                          _full_barrier, smem_residual[s],
                                          residual_max * sizeof(uint32_t));
 
+          for (size_t i = 0; i < Config::BLOCK_M / 16; i++) {
+            cute::SM90_BULK_COPY_G2S::copy(dense + i * Config::BLOCK_N,
+                                           _full_barrier,
+                                           smem_dense[s] + i * Config::BLOCK_N,
+                                           Config::BLOCK_N * sizeof(half));
+          }
+
           full_barrier.arrive_and_expect_tx(
               Config::SMEM_META_SIZE_PER_STAGE + Config::SMEM_A_SIZE_PER_STAGE +
               Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE +
               Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
               Config::SMEM_B_SIZE_PER_STAGE +
+              Config::SMEM_DENSE_SIZE_PER_STAGE / 16 +
               Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t) +
               residual_max * sizeof(uint32_t));
         }
 
-        // Wait unaligned cases
-#pragma unroll
-        for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
-          empty_barriers[s]->wait((k_iter + 1) & 1);
-          full_barriers[s]->arrive();
-        }
+//         // Wait unaligned cases
+// #pragma unroll
+//         for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
+//           empty_barriers[s]->wait((k_iter + 1) & 1);
+//           full_barriers[s]->arrive();
+//         }
       });
 
       // To safely deconstruct distributed shared barriers, we need another
@@ -265,6 +284,121 @@ __global__ void wgspmm(
         }
       }
     }
+
+
+// if (threadIdx.x >= Config::kNumComputeThreads) {
+//   // auto row_idx = m_block_idx * Config::BLOCK_M + threadIdx.x -
+//   //                Config::kNumComputeThreads;
+//   // auto start = row[row_idx];
+//   // auto end = row[row_idx + 1];
+
+//   // TMA warpgroup
+//   launch_k_iterations([&](int k_iter, auto type) {
+//     constexpr bool kHasDivisibleStages =
+//         std::is_same_v<decltype(type), DivisibleK>;
+//     constexpr int kNumInnerStages =
+//         kHasDivisibleStages
+//             ? Config::kNumStages
+//             : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
+//     static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
+
+// #pragma unroll
+//     for (uint32_t s = 0; s < kNumInnerStages; s++) {
+//       // size_t wid = (threadIdx.x - Config::kNumComputeThreads) / 32;
+//       auto k_block_idx = k_iter * Config::kNumStages + s;
+//       auto& full_barrier = *full_barriers[s];
+//       auto _full_barrier = reinterpret_cast<uint64_t*>(&full_barrier);
+//       auto& empty_barrier = *empty_barriers[s];
+//       auto _empty_barrier = reinterpret_cast<uint64_t*>(&empty_barrier);
+
+//       // if (threadIdx.x == Config::kNumComputeThreads) {
+//       //   empty_barriers[s]->wait((k_iter + 1) & 1);
+//       // }
+//       // if (threadIdx.x % 32 == 0) {
+//       if (threadIdx.x == Config::kNumComputeThreads) {
+//         empty_barrier.wait((k_iter + 1) & 1);
+//       }
+
+//       // if (threadIdx.x % 32 == 0) {
+//       // if (threadIdx.x == Config::kNumComputeThreads) {
+//       //   for(size_t i=0; i < Config::BLOCK_M / 4; i++) {
+//       //     cute::SM90_BULK_COPY_G2S::copy(dense + (wid * Config::BLOCK_M / 4 + i) * Config::BLOCK_N,
+//       //       _full_barrier, smem_dense[s] + (wid * Config::BLOCK_M / 4 + i) * Config::BLOCK_N,
+//       //       Config::BLOCK_N * sizeof(half));
+//       //   }
+//       // }
+
+
+//       // uint16_t col = threadIdx.x - Config::kNumComputeThreads;
+//       // if (start + k_block_idx < end) {
+//       //   col = col_val[start + k_block_idx] >> 16;
+//       // }
+//       // smem_dense[s][threadIdx.x - Config::kNumComputeThreads] = col;
+
+//       // for (int i = 0; i < 4; i++) {
+//       //   _cp_async<16>(
+//       //       reinterpret_cast<uint64_t*>(
+//       //           smem_dense[s] +
+//       //           (threadIdx.x - Config::kNumComputeThreads) * Config::BLOCK_N +
+//       //           i * 8),
+//       //       reinterpret_cast<const uint64_t*>(dense + col * Config::BLOCK_N +
+//       //                                         i * 8));
+//       // }
+//       // _cp_async_group_commit();
+
+//       if (threadIdx.x == Config::kNumComputeThreads) {
+//         auto block_idx =
+//             m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
+
+//         tma_copy_2d(&tensor_map_meta, _full_barrier, smem_meta[s],
+//                     k_block_idx * Config::BLOCK_K / 16,
+//                     m_block_idx * Config::BLOCK_M / 2);
+//         tma_copy_2d(&tensor_map_a, _full_barrier, smem_a[s],
+//                     k_block_idx * Config::BLOCK_K_HALF,
+//                     m_block_idx * Config::BLOCK_M);
+//         tma_copy_2d(&tensor_map_residual_meta, _full_barrier,
+//                     smem_residual_meta[s], k_block_idx * Config::BLOCK_K / 32,
+//                     m_block_idx * Config::BLOCK_M / 2);
+//         tma_copy_3d<Config::kNumTMAMulticast>(
+//             &tensor_map_residual_b, _full_barrier, smem_residual_b[s],
+//             n_block_idx * Config::BLOCK_N, 2,
+//             k_block_idx * Config::BLOCK_K / 4);
+//         tma_copy_2d<Config::kNumTMAMulticast>(
+//             &tensor_map_b, _full_barrier, smem_b[s],
+//             n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
+
+//         cute::SM90_BULK_COPY_G2S::copy(
+//             reserve + Config::BLOCK_M / 4 * n_reserve * block_idx,
+//             _full_barrier, smem_reserve[s],
+//             Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
+//         cute::SM90_BULK_COPY_G2S::copy(residual + residual_max * block_idx,
+//                                        _full_barrier, smem_residual[s],
+//                                        residual_max * sizeof(uint32_t));
+
+//         for(size_t i=0; i < Config::BLOCK_M / 16; i++) {
+//           cute::SM90_BULK_COPY_G2S::copy(dense +  i * Config::BLOCK_N,
+//             _full_barrier, smem_dense[s] + i * Config::BLOCK_N,
+//             Config::BLOCK_N * sizeof(half));
+//         }
+//       }
+
+//       if (threadIdx.x == Config::kNumComputeThreads) {
+//         full_barrier.arrive_and_expect_tx(
+//             Config::SMEM_META_SIZE_PER_STAGE + Config::SMEM_A_SIZE_PER_STAGE +
+//             Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE +
+//             Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
+//             Config::SMEM_B_SIZE_PER_STAGE + 
+//             Config::SMEM_DENSE_SIZE_PER_STAGE / 16 +
+//             Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t) +
+//             residual_max * sizeof(uint32_t));
+//       }
+//       // else if (threadIdx.x % 32 == 0)
+//       // {
+//       //   full_barrier.arrive_and_expect_tx(
+//       //     Config::SMEM_DENSE_SIZE_PER_STAGE / 4);
+//       // }
+//     }
+//   });
   } else {
     // NOTES: use `__shfl_sync` to encourage NVCC to use unified registers
     const auto math_wg_idx = __shfl_sync(
@@ -312,157 +446,157 @@ __global__ void wgspmm(
       for (int s = 0; s < kNumInnerStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
 
-#pragma unroll
-        for (int i = 0; i < 2; i++) {
-          auto _num = cnt[i]-- > 0 ? num[i] + 1 : num[i];
-#pragma unroll
-          for (int j = 0; j < X; j++) {
-            if (j == _num)
-              break;
-            auto x = col_val[start[i]++];
-            uint16_t col = x >> 16;
-            sparse[i][j] = __ushort_as_half(x & 0xffff);
-            auto _dense = reinterpret_cast<const half2*>(
-                dense + col * Config::SHAPE_N + n_block_idx * Config::BLOCK_N +
-                lane_idx % 4 * 2);
-#pragma unroll
-            for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              dense2[i][j][n_idx] = *(_dense + 4 * n_idx);
-            }
-          }
-        }
+        // #pragma unroll
+        //         for (int i = 0; i < 2; i++) {
+        //           auto _num = cnt[i]-- > 0 ? num[i] + 1 : num[i];
+        // #pragma unroll
+        //           for (int j = 0; j < X; j++) {
+        //             if (j == _num)
+        //               break;
+        //             auto x = col_val[start[i]++];
+        //             uint16_t col = x >> 16;
+        //             sparse[i][j] = __ushort_as_half(x & 0xffff);
+        //             auto _dense = reinterpret_cast<const half2*>(
+        //                 dense + col * Config::SHAPE_N + n_block_idx * Config::BLOCK_N +
+        //                 lane_idx % 4 * 2);
+        // #pragma unroll
+        //             for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
+        //               dense2[i][j][n_idx] = *(_dense + 4 * n_idx);
+        //             }
+        //           }
+        //         }
 
-#pragma unroll
-        for (int i = 0; i < 2; i++) {
-          auto _num = cnt[i] >= 0 ? num[i] + 1 : num[i];
-#pragma unroll
-          for (int j = 0; j < X; j++) {
-            if (j == _num)
-              break;
-#pragma unroll
-            for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              haccum[n_idx * 4 + i * 2] += sparse[i][j] * dense2[i][j][n_idx].x;
-              haccum[n_idx * 4 + i * 2 + 1] +=
-                  sparse[i][j] * dense2[i][j][n_idx].y;
-            }
-          }
-        }
+        // #pragma unroll
+        //         for (int i = 0; i < 2; i++) {
+        //           auto _num = cnt[i] >= 0 ? num[i] + 1 : num[i];
+        // #pragma unroll
+        //           for (int j = 0; j < X; j++) {
+        //             if (j == _num)
+        //               break;
+        // #pragma unroll
+        //             for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
+        //               haccum[n_idx * 4 + i * 2] += sparse[i][j] * dense2[i][j][n_idx].x;
+        //               haccum[n_idx * 4 + i * 2 + 1] +=
+        //                   sparse[i][j] * dense2[i][j][n_idx].y;
+        //             }
+        //           }
+        //         }
 
-        cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
+        //         cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
 
-        // reset smem
-        auto _smem_residual_a = reinterpret_cast<uint32_t*>(smem_residual_a);
-        for (int i = threadIdx.x; i < Config::BLOCK_M * Config::BLOCK_K / 8;
-             i += Config::kNumComputeThreads) {
-          _smem_residual_a[i] = 0;
-        }
-        // reserve
-        auto start_row_idx = threadIdx.x / 8 * 4;
-        for (int i = 0; i < n_reserve / 16; i++) {
-          auto reserve = *(reinterpret_cast<uint32_t*>(smem_reserve[s]) +
-                           threadIdx.x * (n_reserve / 16) + i);
-          for (int j = 0; j < 2; j++) {
-            /*
-             * | 15 | 14 .. 7 | 6 .. 0 |
-             * | en | src     | dst    |
-             */
-            uint16_t zone = (reserve >> 16 * j) & 0xffff;
-            if (zone) {
-              uint8_t dst = zone & 0x7f;
-              uint8_t src = (zone >> 7) & 0xff;
-              auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                  smem_a[s], start_row_idx * Config::BLOCK_K_HALF + src);
-              *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                  smem_residual_a, start_row_idx * Config::BLOCK_K / 4 + dst) =
-                  *ptr;
-              // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
-              *ptr = __ushort_as_half(0);  // TODO 0
-            }
-          }
-        }
+        //         // reset smem
+        //         auto _smem_residual_a = reinterpret_cast<uint32_t*>(smem_residual_a);
+        //         for (int i = threadIdx.x; i < Config::BLOCK_M * Config::BLOCK_K / 8;
+        //              i += Config::kNumComputeThreads) {
+        //           _smem_residual_a[i] = 0;
+        //         }
+        //         // reserve
+        //         auto start_row_idx = threadIdx.x / 8 * 4;
+        //         for (int i = 0; i < n_reserve / 16; i++) {
+        //           auto reserve = *(reinterpret_cast<uint32_t*>(smem_reserve[s]) +
+        //                            threadIdx.x * (n_reserve / 16) + i);
+        //           for (int j = 0; j < 2; j++) {
+        //             /*
+        //              * | 15 | 14 .. 7 | 6 .. 0 |
+        //              * | en | src     | dst    |
+        //              */
+        //             uint16_t zone = (reserve >> 16 * j) & 0xffff;
+        //             if (zone) {
+        //               uint8_t dst = zone & 0x7f;
+        //               uint8_t src = (zone >> 7) & 0xff;
+        //               auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+        //                   smem_a[s], start_row_idx * Config::BLOCK_K_HALF + src);
+        //               *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+        //                   smem_residual_a, start_row_idx * Config::BLOCK_K / 4 + dst) =
+        //                   *ptr;
+        //               // smem_residual_a[row_idx * Config::BLOCK_K / 4 + dst] = *ptr;
+        //               *ptr = __ushort_as_half(0);  // TODO 0
+        //             }
+        //           }
+        //         }
 
-        // residual
-        for (int i = threadIdx.x; i < residual_max;
-             i += Config::kNumComputeThreads) {
-          auto idx_val = *(smem_residual[s] + i);
-          if (!idx_val)
-            break;
-          *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(smem_residual_a,
-                                                             idx_val >> 16) =
-              __ushort_as_half(idx_val & 0xffff);
-          // smem_residual_a[idx_val >> 16] = __ushort_as_half(idx_val & 0xffff);
-        }
+        //         // residual
+        //         for (int i = threadIdx.x; i < residual_max;
+        //              i += Config::kNumComputeThreads) {
+        //           auto idx_val = *(smem_residual[s] + i);
+        //           if (!idx_val)
+        //             break;
+        //           *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(smem_residual_a,
+        //                                                              idx_val >> 16) =
+        //               __ushort_as_half(idx_val & 0xffff);
+        //           // smem_residual_a[idx_val >> 16] = __ushort_as_half(idx_val & 0xffff);
+        //         }
 
-        cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
+        //         cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
 
-        // Load sparse matrix metadata
-        uint32_t meta[NUM_MMA] = {};
-#pragma unroll
-        for (int k = 0; k < NUM_MMA; k++) {
-          if (threadIdx.x % 4 < 2) {
-            meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
-                smem_meta[s], threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
-          }
-        }
-        // MMA
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_arrive();
-#pragma unroll
-        for (int k = 0; k < NUM_MMA; k++) {
-          auto desc_a = make_smem_desc(
-              smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
-                  k * Config::MMA_K / 2,
-              1);
-          auto desc_b = make_smem_desc(
-              smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
-          wgmma<Config>(desc_a, desc_b, accum, meta[k]);
-        }
-        warpgroup_commit_batch();
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_wait<0>();
+        //         // Load sparse matrix metadata
+        //         uint32_t meta[NUM_MMA] = {};
+        // #pragma unroll
+        //         for (int k = 0; k < NUM_MMA; k++) {
+        //           if (threadIdx.x % 4 < 2) {
+        //             meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+        //                 smem_meta[s], threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
+        //           }
+        //         }
+        //         // MMA
+        // #pragma unroll
+        //         for (int i = 0; i < Config::kNumAccum; i++) {
+        //           warpgroup_fence_operand(accum[i]);
+        //         }
+        //         warpgroup_arrive();
+        // #pragma unroll
+        //         for (int k = 0; k < NUM_MMA; k++) {
+        //           auto desc_a = make_smem_desc(
+        //               smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
+        //                   k * Config::MMA_K / 2,
+        //               1);
+        //           auto desc_b = make_smem_desc(
+        //               smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
+        //           wgmma<Config>(desc_a, desc_b, accum, meta[k]);
+        //         }
+        //         warpgroup_commit_batch();
+        // #pragma unroll
+        //         for (int i = 0; i < Config::kNumAccum; i++) {
+        //           warpgroup_fence_operand(accum[i]);
+        //         }
+        //         warpgroup_wait<0>();
 
-        // residual meta
-        uint32_t residual_meta[NUM_MMA / 2] = {};
-#pragma unroll
-        for (int k = 0; k < NUM_MMA / 2; k++) {
-          if (threadIdx.x % 4 < 2) {
-            residual_meta[k] =
-                load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
-                    smem_residual_meta[s],
-                    threadIdx.x / 4 * 4 + 2 * k + (threadIdx.x & 1));
-          }
-        }
-        // residual MMA
-        // TODO remove residual mma fence ?
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_arrive();
-#pragma unroll
-        for (int k = 0; k < NUM_MMA / 2; k++) {
-          auto desc_a = make_smem_desc(
-              smem_residual_a +
-                  math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
-                  k * Config::MMA_K / 2,
-              2, 0, 512);
-          auto desc_b = make_smem_desc(
-              smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
-              512);
-          wgmma<Config>(desc_a, desc_b, accum, residual_meta[k]);
-        }
-        warpgroup_commit_batch();
-#pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_wait<0>();
+        //         // residual meta
+        //         uint32_t residual_meta[NUM_MMA / 2] = {};
+        // #pragma unroll
+        //         for (int k = 0; k < NUM_MMA / 2; k++) {
+        //           if (threadIdx.x % 4 < 2) {
+        //             residual_meta[k] =
+        //                 load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
+        //                     smem_residual_meta[s],
+        //                     threadIdx.x / 4 * 4 + 2 * k + (threadIdx.x & 1));
+        //           }
+        //         }
+        //         // residual MMA
+        //         // TODO remove residual mma fence ?
+        // #pragma unroll
+        //         for (int i = 0; i < Config::kNumAccum; i++) {
+        //           warpgroup_fence_operand(accum[i]);
+        //         }
+        //         warpgroup_arrive();
+        // #pragma unroll
+        //         for (int k = 0; k < NUM_MMA / 2; k++) {
+        //           auto desc_a = make_smem_desc(
+        //               smem_residual_a +
+        //                   math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
+        //                   k * Config::MMA_K / 2,
+        //               2, 0, 512);
+        //           auto desc_b = make_smem_desc(
+        //               smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
+        //               512);
+        //           wgmma<Config>(desc_a, desc_b, accum, residual_meta[k]);
+        //         }
+        //         warpgroup_commit_batch();
+        // #pragma unroll
+        //         for (int i = 0; i < Config::kNumAccum; i++) {
+        //           warpgroup_fence_operand(accum[i]);
+        //         }
+        //         warpgroup_wait<0>();
 
         empty_barrier_arrive(s);
       }
