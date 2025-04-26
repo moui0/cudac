@@ -54,8 +54,13 @@ struct WGSpMMConfig {
       BLOCK_N * BLOCK_K * sizeof(half);
 
   static constexpr uint32_t SMEM_BARRIER_COUNT = 16;
-  static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE =
-      2 * SMEM_BARRIER_COUNT * sizeof(uint64_t);
+  static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE = 2 * SMEM_BARRIER_COUNT * sizeof(uint64_t);
+
+  static constexpr uint32_t X = 1;
+  static constexpr uint32_t SMEM_DENSE_SIZE_PER_STAGE =
+      X * BLOCK_M * BLOCK_N * sizeof(half);
+  static constexpr uint32_t SMEM_DENSE_SIZE =
+      kNumStages * SMEM_DENSE_SIZE_PER_STAGE;
 
   static constexpr uint32_t SMEM_META_SIZE =
       kNumStages * SMEM_META_SIZE_PER_STAGE;
@@ -68,12 +73,6 @@ struct WGSpMMConfig {
   static constexpr uint32_t SMEM_D_SIZE = BLOCK_M * BLOCK_N * sizeof(half);
   static constexpr uint32_t SMEM_BARRIER_SIZE =
       kNumStages * SMEM_BARRIER_SIZE_PER_STAGE;
-
-  static constexpr uint32_t X = 1;
-  static constexpr uint32_t SMEM_DENSE_SIZE_PER_STAGE =
-      X * BLOCK_M * BLOCK_N * sizeof(half);
-  static constexpr uint32_t SMEM_DENSE_SIZE =
-      kNumStages * SMEM_DENSE_SIZE_PER_STAGE;
 
   static constexpr uint32_t SMEM_SIZE_RAW =
       SMEM_META_SIZE + SMEM_A_SIZE + SMEM_RESIDUAL_META_SIZE +
@@ -147,19 +146,26 @@ __global__ void wgspmm(
   auto smem_d = reinterpret_cast<half*>(smem_buffer);
   auto offset = reinterpret_cast<uint8_t*>(smem_d) + Config::SMEM_D_SIZE;
   DEFINE_SMEM_PTR(half, smem_a, offset, Config::SMEM_A_SIZE_PER_STAGE)
-  auto smem_residual_a = reinterpret_cast<half*>(offset);
-  offset += Config::BLOCK_M * Config::BLOCK_K_HALF / 2 * sizeof(half);
   DEFINE_SMEM_PTR(half, smem_b, offset, Config::SMEM_B_SIZE_PER_STAGE)
   DEFINE_SMEM_PTR(half, smem_residual_b, offset,
                   Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE)
   DEFINE_SMEM_PTR(uint32_t, smem_meta, offset, Config::SMEM_META_SIZE_PER_STAGE)
-  DEFINE_SMEM_PTR(Barrier, full_barriers, offset,
-                  Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
-  DEFINE_SMEM_PTR(Barrier, empty_barriers, offset,
-                  Config::SMEM_BARRIER_SIZE_PER_STAGE / 2)
-  DEFINE_SMEM_PTR(half, smem_dense, offset, Config::SMEM_DENSE_SIZE_PER_STAGE);
   DEFINE_SMEM_PTR(uint32_t, smem_residual_meta, offset,
                   Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE)
+  Barrier* barriers = reinterpret_cast<Barrier*>(offset);
+  Barrier* full_barriers[Config::kNumStages * Config::SMEM_BARRIER_COUNT];
+  Barrier* empty_barriers[Config::kNumStages * Config::SMEM_BARRIER_COUNT];
+#pragma unroll
+  for (int i = 0; i < Config::kNumStages * Config::SMEM_BARRIER_COUNT; i++) {
+    full_barriers[i] = barriers++;
+  }
+  for (int i = 0; i < Config::kNumStages * Config::SMEM_BARRIER_COUNT; i++) {
+    empty_barriers[i] = barriers++;
+  }
+  offset = reinterpret_cast<uint8_t*>(barriers);
+  DEFINE_SMEM_PTR(half, smem_dense, offset, Config::SMEM_DENSE_SIZE_PER_STAGE);
+  auto smem_residual_a = reinterpret_cast<half*>(offset);
+  offset += Config::BLOCK_M * Config::BLOCK_K_HALF / 2 * sizeof(half);
   DEFINE_SMEM_PTR(uint16_t, smem_reserve, offset,
                   Config::BLOCK_M / 4 * n_reserve * sizeof(uint16_t));
   DEFINE_SMEM_PTR(uint32_t, smem_residual, offset,
