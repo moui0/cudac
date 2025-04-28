@@ -55,11 +55,6 @@ int main() {
     puts("");
   }
   printf("\n");
-  printf("a: (row)\n");
-  for (int i = 0; i < m; i++) {
-    printf("%d ", sparse_matrix.row[i]);
-  }
-  printf("\n");
   printf("a: (col_val)\n");
   for (int i = 0; i < m; i++) {
     printf("%x ", sparse_matrix.col_val[i]);
@@ -108,12 +103,12 @@ int main() {
   CUDA_CALL(cudaMemcpy(output_gpu, output, sizeof(half) * m * n,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 32, 1, 1, 1>(
+  wgspmm<m, n, k, 32, 2, 1, 1>(
       sparse_matrix_gpu.metas, sparse_matrix_gpu.values,
       sparse_matrix_gpu.n_reserve, sparse_matrix_gpu.reserve,
       sparse_matrix_gpu.residual_max, sparse_matrix_gpu.residual_metas,
       sparse_matrix_gpu.residual, sparse_matrix_gpu.nnz_max,
-      sparse_matrix_gpu.row, sparse_matrix_gpu.col_val, dense_gpu, output_gpu);
+      sparse_matrix_gpu.col_val, dense_gpu, output_gpu);
 
   memset(output, 0, sizeof(half) * m * n);
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,

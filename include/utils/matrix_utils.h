@@ -141,7 +141,6 @@ public:
     if (residual) delete [] residual;
     if (residual_metas) delete [] residual_metas;
     if (reserve) delete [] reserve;
-    if (row) delete [] row;
     if (col_val) delete [] col_val;
   }
 
@@ -217,7 +216,6 @@ public:
   uint32_t *residual_metas = nullptr;
   // csr
   int nnz_max = 0;
-  uint32_t *row = nullptr;
   uint32_t *col_val = nullptr;
 
 protected:
@@ -307,7 +305,6 @@ public:
     if (residual != nullptr) CUDA_CALL(cudaFree(residual));
     if (residual_metas != nullptr) CUDA_CALL(cudaFree(residual_metas));
     if (reserve != nullptr) CUDA_CALL(cudaFree(reserve));
-    if (row != nullptr) CUDA_CALL(cudaFree(row));
     if (col_val != nullptr) CUDA_CALL(cudaFree(col_val));
   }
 
@@ -371,7 +368,6 @@ public:
   uint32_t *residual_metas = nullptr;
   // csr
   int nnz_max = 0;
-  uint32_t *row = nullptr;
   uint32_t *col_val = nullptr;
 
 protected:
