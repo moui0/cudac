@@ -28,13 +28,28 @@ set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_OBJECTS OFF)
 
 # set(CMAKE_CUDA_FLAGS "${CMAKE_CUDA_FLAGS} -Xptxas -v -lineinfo")
 
+message(STATUS "CUSPARSELT_LIBRARY = ${CUSPARSELT_LIBRARY}")
+message(STATUS "CUSPARSELT_HEADER = ${CUSPARSELT_HEADER}")
+if (NOT DEFINED CUSPARSELT_LIBRARY)
+    message(FATAL_ERROR "Missing an argument: CUSPARSELT_LIBRARY")
+endif()
+if (NOT DEFINED CUSPARSELT_HEADER)
+    message(FATAL_ERROR "Missing an argument: CUSPARSELT_HEADER")
+endif()
+
 add_library(${PROJECT_NAME})
 file(GLOB_RECURSE headers CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/include/*.cuh")
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cu")
 target_sources(${PROJECT_NAME} PUBLIC ${sources} ${headers})
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CUDA)
-target_link_libraries(${PROJECT_NAME} PUBLIC glog::glog CUDA::cusparse CUTLASS CUDA::cublas)
-target_include_directories(${PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(${PROJECT_NAME}
+    PUBLIC glog::glog CUDA::cusparse CUTLASS CUDA::cublas
+    PUBLIC "${CUSPARSELT_LIBRARY}"
+)
+target_include_directories(${PROJECT_NAME}
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    PUBLIC "${CUSPARSELT_HEADER}"
+)
 
 enable_testing()
 add_subdirectory(test)

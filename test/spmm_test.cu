@@ -1,13 +1,13 @@
 #include "spmm/_cublas.h"
 #include "spmm/_cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
+#include "spmm/sparTA.h"
 #include "spmm/spinfer/SpMM_API.cuh"
 #include "spmm/sputnik/sputnik.h"
 #include "spmm/wgspmm/wgspmm.h"
 #include "utils/matrix_utils.h"
 
 #include <cuda_runtime_api.h>
-#include <driver_types.h>
 #include <glog/logging.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -58,8 +58,16 @@ TEST_F(SpMMTest1, SputnikSpMM) {
   COMPARE_MATRIX(output_matrix, output_matrix_ref);
 }
 
+TEST_F(SpMMTest1, SparTA) {
+  SparTA sparta(sparse_matrix, dense_matrix, output_matrix);
+  sparta.call();
+  sparta.result();
+
+  COMPARE_MATRIX(output_matrix, output_matrix_ref);
+}
+
 TEST_F(SpMMTest1, FlashLLM) {
-  FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 4);
+  FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 1);
   flashllm.call();
   flashllm.result();
 

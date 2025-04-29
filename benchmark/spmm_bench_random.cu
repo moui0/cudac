@@ -1,6 +1,7 @@
 #include "spmm/_cublas.h"
 #include "spmm/_cusparse.h"
 #include "spmm/flash_llm/SpMM_API.cuh"
+#include "spmm/sparTA.h"
 #include "spmm/spinfer/SpMM_API.cuh"
 #include "spmm/sputnik/sputnik.h"
 #include "spmm/wgspmm/wgspmm.h"
@@ -61,6 +62,7 @@ STATIC_OBJ_DEF(cusparse,
                new CuSparse(sparse_matrix, dense_matrix, output_matrix));
 STATIC_OBJ_DEF(sputnik,
                new Sputnik(sparse_matrix, dense_matrix, output_matrix));
+STATIC_OBJ_DEF(sparta, new SparTA(sparse_matrix, dense_matrix, output_matrix));
 STATIC_OBJ_DEF(flashllm, new FlashLLM(sparse_matrix, dense_matrix_transposed,
                                       output_matrix_transposed, 7, true));
 STATIC_OBJ_DEF(spinfer, new SpInfer(sparse_matrix, dense_matrix_transposed,
@@ -73,6 +75,7 @@ STATIC_OBJ_DEF(wgspmm, new WGSpmmBenchMark(sparse_matrix, dense_matrix,
 
 BENCHMARK_CUSTOM(BM_CuSPARSE, cusparse()->call());
 BENCHMARK_CUSTOM(BM_Sputnik, sputnik()->call());
+BENCHMARK_CUSTOM(BM_SpMM_SparTA, sparta()->call());
 BENCHMARK_CUSTOM(BM_FlashLLM, flashllm()->call());
 BENCHMARK_CUSTOM(BM_SpInfer, spinfer()->call());
 BENCHMARK_CUSTOM(BM_CuBLAS, cublas()->call());
