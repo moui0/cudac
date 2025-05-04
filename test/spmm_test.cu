@@ -47,7 +47,7 @@ class SpMMTest : public ::testing::Test {
 
 constexpr int m = 64;
 constexpr int k = 128;
-constexpr int n = 8;
+constexpr int n = 16;
 constexpr int nnz = static_cast<int>(m * k * 0.25);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
@@ -153,16 +153,13 @@ TEST_F(SpMMTest1, WGSpMM) {
 
   dense_matrix.Transpose();
   auto dense = SPC::float2half(dense_matrix.Values(), n * k);
-  for (int i = 0; i < n * k; i+=2) {
-    printf("dense[%d] = %04x\n", i, *reinterpret_cast<uint32_t*>(&dense[i]));
-  }
   half *dense_gpu, *output_gpu, *output = new half[m * n];
   CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
   CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
   CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 8, 1, 1, true>(
+  wgspmm<m, n, k, 16, 1, 1, true>(
       sparse_matrix_gpu.meta, sparse_matrix_gpu.values, dense_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
@@ -170,9 +167,6 @@ TEST_F(SpMMTest1, WGSpMM) {
   SPC::half2float(output, m * n, output_matrix.Values());
   auto actual = SPC::ToVector(output_matrix);
   auto expected = SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref));
-  for (int i = 0; i < actual.size(); i++) {
-    printf("actual[%d]=%f, expected[%d]=%f\n", i, actual[i], i, expected[i]);
-  }
   COMPARE_VECTOR(actual, expected);
 
   CUDA_CALL(cudaFree(dense_gpu));
