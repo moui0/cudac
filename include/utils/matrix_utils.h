@@ -138,7 +138,6 @@ public:
 
     if (values) delete [] values;
     if (metas) delete [] metas;
-    if (residual) delete [] residual;
     if (residual_metas) delete [] residual_metas;
     if (reserve) delete [] reserve;
     if (col_val) delete [] col_val;
@@ -180,7 +179,7 @@ public:
   void RowDivide2Segment_Nopadding(int SegmentLength, int vectorLen,
                                    int KBLOCK);
   
-  void Preprocess(int n_reserve=1, int block_m=64, int block_k=128, int M=64, int K=32);
+  void Preprocess(int n_head, int n_follow, int block_m=64, int block_k=128, int M=64, int K=32);
 
   ElementDistribution WeightDistribution() const {
     return weight_distribution_;
@@ -208,11 +207,10 @@ public:
   float *values = nullptr;
   uint32_t *metas = nullptr;
   // reserve
-  int n_reserve = 0;
-  uint16_t *reserve = nullptr;
+  int n_head = 0;
+  int n_follow = 0;
+  uint32_t *reserve = nullptr;
   // residual mma
-  int residual_max = 0;
-  uint32_t *residual = nullptr;
   uint32_t *residual_metas = nullptr;
   // csr
   int nnz_max = 0;
@@ -302,7 +300,6 @@ public:
     }
     if (values != nullptr) CUDA_CALL(cudaFree(values));
     if (metas != nullptr) CUDA_CALL(cudaFree(metas));
-    if (residual != nullptr) CUDA_CALL(cudaFree(residual));
     if (residual_metas != nullptr) CUDA_CALL(cudaFree(residual_metas));
     if (reserve != nullptr) CUDA_CALL(cudaFree(reserve));
     if (col_val != nullptr) CUDA_CALL(cudaFree(col_val));
@@ -360,11 +357,10 @@ public:
   half *values = nullptr;
   uint32_t *metas = nullptr;
   // reserve
-  int n_reserve = 0;
-  uint16_t *reserve = nullptr;
+  int n_head = 0;
+  int n_follow = 0;
+  uint32_t *reserve = nullptr;
   // residual mma
-  int residual_max = 0;
-  uint32_t *residual = nullptr;
   uint32_t *residual_metas = nullptr;
   // csr
   int nnz_max = 0;

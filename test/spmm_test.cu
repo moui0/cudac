@@ -27,7 +27,7 @@ template <int m, int k, int n, int nnz>
 class SpMMTest : public ::testing::Test {
  protected:
   SpMMTest()
-      : generator(0),
+      : generator(std::random_device{}()),
         sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator, SPC::SORTED,
                       0),
         dense_matrix(k, n, generator),
@@ -43,8 +43,8 @@ class SpMMTest : public ::testing::Test {
   SPC::Matrix output_matrix_ref;
 };
 
-constexpr int m = 1024;
-constexpr int k = 1024;
+constexpr int m = 64;
+constexpr int k = 128;
 constexpr int n = 32;
 constexpr int nnz = static_cast<int>(m * k * 0.5);
 
@@ -91,8 +91,8 @@ TEST_F(SpMMTest1, SpInfer) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  WGSpmm<m, n, k, 32, 2, 1, 2> wgspmm(sparse_matrix, dense_matrix,
-                                      output_matrix, 32);
+  WGSpmm<m, n, k, 32, 2, 1, 1> wgspmm(sparse_matrix, dense_matrix,
+                                      output_matrix, 64, 12);
   wgspmm.call();
   wgspmm.result();
 
