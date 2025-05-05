@@ -387,7 +387,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
 
         // reserve
         // TODO n_head = threads / 2
-        auto _reserve = smem_reserve[s] + threadIdx.x / 2 * Config::kNumReserve;
+        auto _reserve = smem_reserve[s] +
+                        warp_idx / 2 * 32 * Config::kNumReserve +
+                        lane_idx * Config::kNumReserve;
         /*
          * | 15 .. 8 | 7 | 6 .. 0 |
          * | src     |   | dst    |
@@ -398,7 +400,7 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           uint16_t src_col = (zone >> 16) % Config::BLOCK_K_HALF;
           uint16_t dst_row = (zone & 0x7fff) / (Config::BLOCK_K_HALF / 2);
           uint16_t dst_col = (zone & 0x7fff) % (Config::BLOCK_K_HALF / 2);
-          if (threadIdx.x % 2 == 0) {
+          if (warp_idx % 2 == 0) {
             auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
                 smem_a[s], zone >> 16);
             *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
@@ -409,11 +411,11 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           uint8_t prev_dst_offset = 0;
           for (int i = 1; i < Config::kNumReserve; i++) {
             uint32_t zone = _reserve[i];
-            if (threadIdx.x % 2 == 1) {
+            if (warp_idx % 2 == 1) {
               prev_src_offset = (zone >> 4) & 0xf;
               prev_dst_offset = zone & 0x7;
             }
-            for (int j = threadIdx.x % 2; j < 4; j += 2) {
+            for (int j = warp_idx % 2; j < 4; j += 2) {
               /*
                * | 7 .. 4 | 3 | 2 .. 0 |
                * | src    | en| dst    |
@@ -449,7 +451,7 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
                 *ptr = __ushort_as_half(0);  // TODO 0
               }
             }
-            if (threadIdx.x % 2 == 0) {
+            if (warp_idx % 2 == 0) {
               prev_src_offset = (zone >> 28) & 0xf;
               prev_dst_offset = (zone >> 24) & 0x7;
             }
