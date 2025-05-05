@@ -58,6 +58,7 @@ TEST_F(SpMMTest1, SputnikSpMM) {
   COMPARE_MATRIX(output_matrix, output_matrix_ref);
 }
 
+#if ENABLE_SPARTA
 TEST_F(SpMMTest1, SparTA) {
   SparTA sparta(sparse_matrix, dense_matrix, output_matrix);
   sparta.call();
@@ -65,6 +66,7 @@ TEST_F(SpMMTest1, SparTA) {
 
   COMPARE_MATRIX(output_matrix, output_matrix_ref);
 }
+#endif
 
 TEST_F(SpMMTest1, FlashLLM) {
   FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 1);

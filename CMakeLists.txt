@@ -30,11 +30,11 @@ set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_OBJECTS OFF)
 
 message(STATUS "CUSPARSELT_LIBRARY = ${CUSPARSELT_LIBRARY}")
 message(STATUS "CUSPARSELT_HEADER = ${CUSPARSELT_HEADER}")
-if (NOT DEFINED CUSPARSELT_LIBRARY)
-    message(FATAL_ERROR "Missing an argument: CUSPARSELT_LIBRARY")
-endif()
-if (NOT DEFINED CUSPARSELT_HEADER)
-    message(FATAL_ERROR "Missing an argument: CUSPARSELT_HEADER")
+if(DEFINED CUSPARSELT_LIBRARY AND DEFINED CUSPARSELT_HEADER)
+    set(ENABLE_SPARTA 1)
+else()
+    message(WARNING "Missing arguments: CUSPARSELT_LIBRARY and CUSPARSELT_HEADER, disable SparTA")
+    set(ENABLE_SPARTA 0)
 endif()
 
 add_library(${PROJECT_NAME})
@@ -50,6 +50,7 @@ target_include_directories(${PROJECT_NAME}
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
     PUBLIC "${CUSPARSELT_HEADER}"
 )
+target_compile_definitions(${PROJECT_NAME} PRIVATE ENABLE_SPARTA=${ENABLE_SPARTA})
 
 enable_testing()
 add_subdirectory(test)

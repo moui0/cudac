@@ -11,6 +11,8 @@
  * limitations under the License.
  ***************************************************************************/
 
+#if ENABLE_SPARTA
+
 #include <cuda_fp16.h>
 #include <cuda_runtime_api.h>
 #include <cusparseLt.h>  // cusparseLt header
@@ -237,3 +239,5 @@ class SparTA {
     SPC::half2float(C_h, m * n, output_matrix.Values());
   }
 };
+
+#endif
