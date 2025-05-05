@@ -726,8 +726,8 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     ALLOC_CPY(metas, sparse_matrix.metas, sparse_matrix.compressed_len / 16 * sizeof(uint32_t));
     // reserve
     n_head = sparse_matrix.n_head;
-    n_follow = sparse_matrix.n_follow;
-    ALLOC_CPY(reserve, sparse_matrix.reserve, sparse_matrix.num_blocks * n_head * (n_follow / 4 + 1) * sizeof(uint32_t));
+    n_reserve = sparse_matrix.n_reserve;
+    ALLOC_CPY(reserve, sparse_matrix.reserve, sparse_matrix.num_blocks * n_head * n_reserve * sizeof(uint32_t));
     // residual mma
     ALLOC_CPY(residual_metas, sparse_matrix.residual_metas, sparse_matrix.compressed_len / 32 * sizeof(uint32_t));
   }
@@ -1409,11 +1409,11 @@ public:
   BlockView(BlockView&&) = default;
   // BlockView& operator=(BlockView&&) = default;
 
-  void process(int n_head, int n_follow) {
+  void process(int n_head, int n_reserve) {
     process_csr();
     process_mma();
     process_residual();
-    process_reserve(n_head, n_follow);
+    process_reserve(n_head, n_reserve);
     process_redundant();
   }
   void process_csr() {
@@ -1503,7 +1503,7 @@ public:
     }
     std::reverse(residual_idx.begin(), residual_idx.end());
   }
-  void process_reserve(int n_head, int n_follow) {
+  void process_reserve(int n_head, int n_reserve) {
     auto src_idx = [&]() {
       auto row = spare_idx.back() / cols();
       auto col = spare_idx.back() % cols();
@@ -1544,10 +1544,10 @@ public:
       return next_row * elem_per_row + next_col;
     };
 
-    CHECK(n_follow % 4 == 0);
+    CHECK(n_reserve >= 1);
     reserve.resize(n_head);
     for (int i = 0; i < n_head; i++) {
-      reserve[i].resize(n_follow / 4 + 1, 0);
+      reserve[i].resize(n_reserve, 0);
       if (residual_idx.empty() || spare_idx.empty()) {
         continue;
       }
@@ -1558,7 +1558,7 @@ public:
       reserve[i][0] = (last_src << 16) | last_dst;
       move();
 
-      for (int j = 0; j < n_follow; j++) {
+      for (int j = 1 * 4; j < n_reserve * 4; j++) {
         if (residual_idx.empty() || spare_idx.empty()) {
           break;
         }
@@ -1571,7 +1571,7 @@ public:
         // printf("%d %d %d %d %d %d\n", last_src, src, src_offset, last_dst, dst, dst_offset);
 
         if (src_offset < 16 && dst_offset < 8) {
-          reserve[i][j / 4 + 1] |= ((src_offset << 4) | (1 << 3) | dst_offset) << 8 * (j % 4);
+          reserve[i][j / 4] |= ((src_offset << 4) | (1 << 3) | dst_offset) << 8 * (j % 4);
           move();
         } else {
           if (src_offset >= 16) {
@@ -1584,7 +1584,7 @@ public:
             dst = next(last_dst, dst_offset, cols() / 4);
             CHECK(offset(last_dst, dst, cols() / 4) == dst_offset);
           }
-          reserve[i][j / 4 + 1] |= ((src_offset << 4) | (0 << 3) | dst_offset) << 8 * (j % 4);
+          reserve[i][j / 4] |= ((src_offset << 4) | (0 << 3) | dst_offset) << 8 * (j % 4);
         }
 
         last_src = src;
@@ -1617,7 +1617,7 @@ public:
   }
 };
 
-void SparseMatrix::Preprocess(int n_head, int n_follow, int block_m, int block_k, int M, int K) {
+void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_k, int M, int K) {
   // Convert continuous `num_rows` lines from `row_start` to dense form.
   auto to_dense = [&](int row_start, int num_rows) {
     std::vector<std::vector<float>> dense(num_rows, std::vector<float>(columns_));
@@ -1635,11 +1635,11 @@ void SparseMatrix::Preprocess(int n_head, int n_follow, int block_m, int block_k
   num_blocks = (rows_ / block_m) * (columns_ / block_k);
   nnz_max = 0;
   this->n_head = n_head;
-  this->n_follow = n_follow;
+  this->n_reserve = n_reserve;
   metas = new uint32_t[compressed_len / 16];
   values = new float[compressed_len];
   residual_metas = new uint32_t[compressed_len / 32];
-  reserve = new uint32_t[num_blocks * n_head * (n_follow / 4 + 1)];
+  reserve = new uint32_t[num_blocks * n_head * n_reserve];
   
   std::vector<std::vector<uint32_t>> _col_val(rows_);
   for (int row_block_start = 0; row_block_start < rows_; row_block_start += block_m) {
@@ -1648,7 +1648,7 @@ void SparseMatrix::Preprocess(int n_head, int n_follow, int block_m, int block_k
     std::vector<BlockView> blocks;
     for (int col_block_start = 0; col_block_start < columns_; col_block_start += block_k) {
       auto blk = BlockView(dense, 0, block_m, col_block_start, col_block_start + block_k);
-      blk.process(n_head, n_follow);
+      blk.process(n_head, n_reserve);
       blocks.push_back(std::move(blk));
     }
 
@@ -1678,8 +1678,8 @@ void SparseMatrix::Preprocess(int n_head, int n_follow, int block_m, int block_k
       auto &blk = blocks[k];
       auto block_idx = row_block_start / block_m * (columns_ / block_k) + k;
       for (int i = 0; i < n_head; i++) {
-        CHECK(blk.reserve[i].size() == (n_follow / 4 + 1));
-        memcpy(reserve + (block_idx * n_head + i) * (n_follow / 4 + 1), blk.reserve[i].data(), blk.reserve[i].size() * sizeof(uint32_t));
+        CHECK(blk.reserve[i].size() == n_reserve);
+        memcpy(reserve + (block_idx * n_head + i) * n_reserve, blk.reserve[i].data(), blk.reserve[i].size() * sizeof(uint32_t));
       }
     }
 

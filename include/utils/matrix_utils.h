@@ -179,7 +179,7 @@ public:
   void RowDivide2Segment_Nopadding(int SegmentLength, int vectorLen,
                                    int KBLOCK);
   
-  void Preprocess(int n_head, int n_follow, int block_m=64, int block_k=128, int M=64, int K=32);
+  void Preprocess(int n_head, int n_reserve, int block_m=64, int block_k=128, int M=64, int K=32);
 
   ElementDistribution WeightDistribution() const {
     return weight_distribution_;
@@ -208,7 +208,7 @@ public:
   uint32_t *metas = nullptr;
   // reserve
   int n_head = 0;
-  int n_follow = 0;
+  int n_reserve = 0;
   uint32_t *reserve = nullptr;
   // residual mma
   uint32_t *residual_metas = nullptr;
@@ -358,7 +358,7 @@ public:
   uint32_t *metas = nullptr;
   // reserve
   int n_head = 0;
-  int n_follow = 0;
+  int n_reserve = 0;
   uint32_t *reserve = nullptr;
   // residual mma
   uint32_t *residual_metas = nullptr;
