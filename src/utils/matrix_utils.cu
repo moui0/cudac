@@ -1555,7 +1555,7 @@ public:
       auto last_src = src_idx();
       auto last_dst = dst_idx();
       CHECK(last_src < rows() * cols() / 2 && last_dst < rows() * cols() / 4);
-      reserve[i][0] = (last_src << 16) | last_dst;
+      reserve[i][0] = (last_src << 16) | (1 << 15) | last_dst;
       move();
 
       for (int j = 1 * 4; j < n_reserve * 4; j++) {
