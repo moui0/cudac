@@ -386,7 +386,6 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
         cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
 
         // reserve
-        // TODO n_head = threads / 2
         auto _reserve = smem_reserve[s] +
                         warp_idx / 2 * 32 * Config::kNumReserve +
                         lane_idx * Config::kNumReserve;
@@ -396,15 +395,13 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
          */
         uint32_t zone = _reserve[0];
         if (zone) {
-          uint16_t src_row = (zone >> 16) / Config::BLOCK_K_HALF;
-          uint16_t src_col = (zone >> 16) % Config::BLOCK_K_HALF;
-          uint16_t dst_row = (zone & 0x7fff) / (Config::BLOCK_K_HALF / 2);
-          uint16_t dst_col = (zone & 0x7fff) % (Config::BLOCK_K_HALF / 2);
+          uint16_t src_offset = zone >> 16;
+          uint16_t dst_offset = zone & 0x7fff;
           if (warp_idx % 2 == 0) {
             auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                smem_a[s], zone >> 16);
+                smem_a[s], src_offset);
             *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                smem_residual_a[s], zone & 0x7fff) = *ptr;
+                smem_residual_a[s], dst_offset) = *ptr;
             *ptr = __ushort_as_half(0);  // TODO 0
           }
           uint8_t prev_src_offset = 0;
@@ -424,18 +421,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
               if (!_zone)
                 break;
               uint8_t en = (_zone >> 3) & 1;
-              uint8_t src_offset = (_zone >> 4) & 0xf;
-              uint8_t dst_offset = _zone & 0x7;
-
-              // col-major
-              uint16_t src_idx = src_col * Config::BLOCK_M + src_row +
-                                 src_offset + prev_src_offset;
-              uint16_t dst_idx = dst_col * Config::BLOCK_M + dst_row +
-                                 dst_offset + prev_dst_offset;
-              src_row = src_idx % Config::BLOCK_M;
-              src_col = src_idx / Config::BLOCK_M;
-              dst_row = dst_idx % Config::BLOCK_M;
-              dst_col = dst_idx / Config::BLOCK_M;
+              src_offset += ((_zone >> 4) & 0xf) + prev_src_offset;
+              dst_offset += (_zone & 0x7) + prev_dst_offset;
 
               if (j < 3) {
                 prev_src_offset = (zone >> (8 * (j + 1) + 4)) & 0xf;
@@ -444,10 +431,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
 
               if (en) {
                 auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                    smem_a[s], src_row * Config::BLOCK_K_HALF + src_col);
+                    smem_a[s], src_offset);
                 *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                    smem_residual_a[s],
-                    dst_row * Config::BLOCK_K_HALF / 2 + dst_col) = *ptr;
+                    smem_residual_a[s], dst_offset) = *ptr;
                 *ptr = __ushort_as_half(0);  // TODO 0
               }
             }
@@ -646,12 +632,6 @@ class WGSpmm {
       : output_matrix(c) {
     a.Preprocess(Config::kNumHeads, Config::kNumReserve, block_m);
     printf("%d\n", a.nnz_max);
-    // for (int i = 0; i < Config::kNumHeads; i++) {
-    //   for (int j = 0; j < Config::kNumReserve; j++) {
-    //     printf("%x ", a.reserve[i * Config::kNumReserve + j]);
-    //   }
-    //   printf("\n");
-    // }
     sparse_matrix_gpu = new SPC::CudaSparseMatrix<float>(a);
     dense_matrix_gpu = new SPC::CudaMatrix<half>(b);
     output_matrix_gpu = new SPC::CudaMatrix<half>(output_matrix);

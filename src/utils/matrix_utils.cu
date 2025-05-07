@@ -1382,8 +1382,8 @@ public:
   int col_start, col_end;
   /* intermidate */
   std::vector<std::vector<int>> redundant_idx_per_row;
-  std::vector<int> residual_idx, spare_idx; // col major
-  std::unordered_map<int, int> residual_to_redundant_idx;
+  std::vector<int> redundant_idx, spare_idx; // row major
+  std::unordered_map<int, int> redundant_to_residual_idx;
   std::unordered_map<int, int> spare_to_value_idx;
   /* output */  
   // csr
@@ -1433,7 +1433,7 @@ public:
     } 
   }
   void process_mma() {
-    std::vector<std::vector<int>> spare_idx_per_col(cols());
+    std::vector<std::vector<int>> spare_idx_per_row(rows());
     for (int i = 0; i < rows(); i++) {
       for (int group_start = 0; group_start < cols(); group_start += 16) {
         metas[i].push_back(0);
@@ -1450,7 +1450,7 @@ public:
               }
               nnz++;
             } else if(j - nnz >= 2) {
-              spare_idx_per_col[vec_start + j].push_back(i);
+              spare_idx_per_row[i].push_back(vec_start + j);
               spare_to_value_idx[i * cols() + vec_start + j] = i * cols() / 2 + values[i].size();
               metas[i].back() |= meta;
               values[i].push_back(0);
@@ -1461,15 +1461,14 @@ public:
       CHECK(metas[i].size() == cols() / 16);
       CHECK(values[i].size() == cols() / 2);
     }
-    for (int j = 0; j < cols(); j++) {
-      for (auto i: spare_idx_per_col[j]) {
+    for (int i = 0; i < rows(); i++) {
+      for (auto j: spare_idx_per_row[i]) {
         spare_idx.push_back(i * cols() + j);
       }
     }
     std::reverse(spare_idx.begin(), spare_idx.end());
   }
   void process_residual() {
-    std::vector<std::vector<int>> redundant_idx_per_col(cols() / 4);
     for (int i = 0; i < rows(); i++) {
       for (int group_start = 0; group_start < cols(); group_start += 32) {
         residual_metas[i].push_back(0);
@@ -1485,8 +1484,7 @@ public:
             if (idx - (it - start) > 2) {
               residual_metas[i].back() |= (idx - 1) << (2 * cnt++ + (vec_start - group_start) / 2);
             }
-            redundant_idx_per_col[vec_start / 8 * 2 + cnt].push_back(i);
-            residual_to_redundant_idx[i * cols() / 4 + vec_start / 8 * 2 + cnt] = i * cols() + *it;
+            redundant_to_residual_idx[i * cols() + *it] = (i * cols() / 4 + vec_start / 8 * 2 + cnt);
             residual_metas[i].back() |= idx << (2 * cnt++ + (vec_start - group_start) / 2);
           }
           if (cnt == 0) residual_metas[i].back() |= 2 << (2 * cnt++ + (vec_start - group_start) / 2);
@@ -1496,12 +1494,12 @@ public:
       }
       CHECK(residual_metas[i].size() == cols() / 32);
     }
-    for (int j = 0; j < cols() / 4; j++) {
-      for (auto i: redundant_idx_per_col[j]) {
-        residual_idx.push_back(i * cols() / 4 + j);
+    for (int i = 0; i < rows(); i++) {
+      for (auto j: redundant_idx_per_row[i]) {
+        redundant_idx.push_back(i * cols() + j);
       }
     }
-    std::reverse(residual_idx.begin(), residual_idx.end());
+    std::reverse(redundant_idx.begin(), redundant_idx.end());
   }
   void process_reserve(int n_head, int n_reserve) {
     auto src_idx = [&]() {
@@ -1511,44 +1509,33 @@ public:
       return row * cols() / 2 + col;
     };
     auto dst_idx = [&]() {
-      return residual_idx.back();
+      return redundant_to_residual_idx[redundant_idx.back()];
     };
     auto move = [&]() {
       auto idx = spare_to_value_idx[spare_idx.back()];
       auto i = idx / (cols() / 2);
       auto j = idx % (cols() / 2);
-      CHECK(residual_to_redundant_idx.count(residual_idx.back()));
-      auto row = residual_to_redundant_idx[residual_idx.back()] / cols();
-      auto col = residual_to_redundant_idx[residual_idx.back()] % cols();
+      auto row = redundant_idx.back() / cols();
+      auto col = redundant_idx.back() % cols();
       CHECK(fabs(values[i][j]) < 1e-4);
       CHECK(fabs((*this)(row, col)) > 1e-4);
-      // printf("(%d, %d) -> (%d, %d) %f\n", i, j, residual_idx.back() / (cols() / 4), residual_idx.back() % (cols() / 4), (*this)(row, col));
+      CHECK(redundant_to_residual_idx.count(redundant_idx.back()));
       values[i][j] = (*this)(row, col);
       spare_idx.pop_back();
-      residual_idx.pop_back();
+      redundant_idx.pop_back();
     };
     auto offset = [&](uint32_t prev, uint32_t next, uint32_t elem_per_row) {
-      auto prev_row = prev / elem_per_row;
-      auto prev_col = prev % elem_per_row;
-      auto next_row = next / elem_per_row;
-      auto next_col = next % elem_per_row;
-      return next_col * rows() + next_row - (prev_col * rows() + prev_row);
+      return next - prev;
     };
     auto next = [&](uint32_t prev, uint32_t offset, uint32_t elem_per_row) {
-      auto prev_row = prev / elem_per_row;
-      auto prev_col = prev % elem_per_row;
-      auto prev_idx = prev_col * rows() + prev_row;
-      auto next_idx = prev_idx + offset;
-      auto next_row = next_idx % rows();
-      auto next_col = next_idx / rows();
-      return next_row * elem_per_row + next_col;
+      return prev + offset;
     };
 
     CHECK(n_reserve >= 1);
     reserve.resize(n_head);
     for (int i = 0; i < n_head; i++) {
       reserve[i].resize(n_reserve, 0);
-      if (residual_idx.empty() || spare_idx.empty()) {
+      if (redundant_idx.empty() || spare_idx.empty()) {
         continue;
       }
 
@@ -1559,16 +1546,14 @@ public:
       move();
 
       for (int j = 1 * 4; j < n_reserve * 4; j++) {
-        if (residual_idx.empty() || spare_idx.empty()) {
+        if (redundant_idx.empty() || spare_idx.empty()) {
           break;
         }
 
         auto src = src_idx();
         auto dst = dst_idx();
-        // printf("%d %d\n", redundant_idx.back(), spare_idx.back());
         auto src_offset = offset(last_src, src, cols() / 2);
         auto dst_offset = offset(last_dst, dst, cols() / 4);
-        // printf("%d %d %d %d %d %d\n", last_src, src, src_offset, last_dst, dst, dst_offset);
 
         if (src_offset < 16 && dst_offset < 8) {
           reserve[i][j / 4] |= ((src_offset << 4) | (1 << 3) | dst_offset) << 8 * (j % 4);
@@ -1593,14 +1578,13 @@ public:
     }
   }
   void process_redundant() {
-    while (!residual_idx.empty()) {
-      CHECK(residual_to_redundant_idx.count(residual_idx.back()));
-      auto row = residual_to_redundant_idx[residual_idx.back()] / cols();
-      auto col = residual_to_redundant_idx[residual_idx.back()] % cols();
+    while (!redundant_idx.empty()) {
+      auto row = redundant_idx.back() / cols();
+      auto col = redundant_idx.back() % cols();
       CHECK(fabs((*this)(row, col)) > 1e-4); // TODO remove this
       // It is not necessary to reset `residual_metas`
       col_val[row].push_back(((col_start + col) << 16) | __half_as_ushort(__float2half((*this)(row, col))));
-      residual_idx.pop_back();
+      redundant_idx.pop_back();
     }
   }
 
