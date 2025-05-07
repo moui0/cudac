@@ -394,52 +394,52 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
          * | src     |   | dst    |
          */
         uint32_t zone = _reserve[0];
+        uint16_t src_offset = zone >> 16;
+        uint16_t dst_offset = zone & 0x7fff;
         if (zone) {
-          uint16_t src_offset = zone >> 16;
-          uint16_t dst_offset = zone & 0x7fff;
           if (warp_idx % 2 == 0) {
             auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
                 smem_a[s], src_offset);
             *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
                 smem_residual_a[s], dst_offset) = *ptr;
-            *ptr = __ushort_as_half(0);  // TODO 0
-          }
-          uint8_t prev_src_offset = 0;
-          uint8_t prev_dst_offset = 0;
-          for (int i = 1; i < Config::kNumReserve; i++) {
-            uint32_t zone = _reserve[i];
-            if (warp_idx % 2 == 1) {
-              prev_src_offset = (zone >> 4) & 0xf;
-              prev_dst_offset = zone & 0x7;
-            }
-            for (int j = warp_idx % 2; j < 4; j += 2) {
-              /*
-               * | 7 .. 4 | 3 | 2 .. 0 |
-               * | src    | en| dst    |
-               */
-              uint8_t _zone = zone >> 8 * j;
-              if (!_zone)
-                break;
-              uint8_t en = (_zone >> 3) & 1;
-              src_offset += ((_zone >> 4) & 0xf) + prev_src_offset;
-              dst_offset += (_zone & 0x7) + prev_dst_offset;
+            *ptr = 0;
 
-              if (j < 3) {
-                prev_src_offset = (zone >> (8 * (j + 1) + 4)) & 0xf;
-                prev_dst_offset = (zone >> (8 * (j + 1))) & 0x7;
-              }
+            for (int i = 1; i < Config::kNumReserve; i++) {
+              uint32_t zone = _reserve[i];
+              for (int j = 0; j < 2; j++) {
+                uint16_t zone_local = (zone >> (16 * j)) & 0xffff;
+                src_offset += ((zone_local >> 4) & 0xf);
+                dst_offset += (zone_local & 0x7);
 
-              if (en) {
-                auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                    smem_a[s], src_offset);
-                *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                    smem_residual_a[s], dst_offset) = *ptr;
-                *ptr = __ushort_as_half(0);  // TODO 0
+                if ((zone_local >> 3) & 1) {
+                  auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                      smem_a[s], src_offset);
+                  *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                      smem_residual_a[s], dst_offset) = *ptr;
+                  *ptr = 0;
+                }
+
+                src_offset += ((zone_local >> 12) & 0xf);
+                dst_offset += ((zone_local >> 8) & 0x7);
               }
             }
-            if (warp_idx % 2 == 0) {
-              prev_src_offset = (zone >> 28) & 0xf;
-              prev_dst_offset = (zone >> 24) & 0x7;
+          } else {
+            for (int i = 1; i < Config::kNumReserve; i++) {
+              uint32_t zone = _reserve[i];
+              for (int j = 0; j < 2; j++) {
+                uint16_t zone_local = (zone >> (16 * j)) & 0xffff;
+                src_offset +=
+                    ((zone_local >> 4) & 0xf) + ((zone_local >> 12) & 0xf);
+                dst_offset += (zone_local & 0x7) + ((zone_local >> 8) & 0x7);
+
+                if ((zone_local >> 11) & 1) {
+                  auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                      smem_a[s], src_offset);
+                  *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                      smem_residual_a[s], dst_offset) = *ptr;
+                  *ptr = 0;
+                }
+              }
             }
           }
         }
