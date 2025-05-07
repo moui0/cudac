@@ -255,10 +255,23 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           tma_copy_2d<Config::kNumTMAMulticast>(
               &tensor_map_b, _full_barrier, smem_b[s],
               n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
+          auto block_idx1 =
+              2 * m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
+          auto block_idx2 =
+              (2 * m_block_idx + 1) * Config::SHAPE_K / Config::BLOCK_K +
+              k_block_idx;
           cute::SM90_BULK_COPY_G2S::copy(
-              reserve + block_idx * Config::kNumHeads * Config::kNumReserve,
+              reserve +
+                  block_idx1 * Config::kNumHeads / 2 * Config::kNumReserve,
               _full_barrier, smem_reserve[s],
-              Config::SMEM_RESERVE_SIZE_PER_STAGE);
+              Config::SMEM_RESERVE_SIZE_PER_STAGE / 2);
+          cute::SM90_BULK_COPY_G2S::copy(
+              reserve +
+                  block_idx2 * Config::kNumHeads / 2 * Config::kNumReserve,
+              _full_barrier,
+              smem_reserve[s] +
+                  Config::SMEM_RESERVE_SIZE_PER_STAGE / 2 / sizeof(uint32_t),
+              Config::SMEM_RESERVE_SIZE_PER_STAGE / 2);
 
           full_barrier.arrive_and_expect_tx(
               Config::SMEM_COL_VAL_SIZE_PER_STAGE +
@@ -383,12 +396,15 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           }
         }
 
-        cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
-
         // reserve
         auto _reserve = smem_reserve[s] +
                         warp_idx / 2 * 32 * Config::kNumReserve +
                         lane_idx * Config::kNumReserve;
+        auto _smem_a =
+            smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF;
+        auto _smem_residual_a =
+            smem_residual_a[s] +
+            math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2;
         /*
          * | 15 .. 8 | 7 | 6 .. 0 |
          * | src     |   | dst    |
@@ -399,9 +415,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
         if (zone) {
           if (warp_idx % 2 == 0) {
             auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                smem_a[s], src_offset);
+                _smem_a, src_offset);
             *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                smem_residual_a[s], dst_offset) = *ptr;
+                _smem_residual_a, dst_offset) = *ptr;
             *ptr = 0;
 
             for (int i = 1; i < Config::kNumReserve; i++) {
@@ -413,9 +429,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
 
                 if ((zone_local >> 3) & 1) {
                   auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                      smem_a[s], src_offset);
+                      _smem_a, src_offset);
                   *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                      smem_residual_a[s], dst_offset) = *ptr;
+                      _smem_residual_a, dst_offset) = *ptr;
                   *ptr = 0;
                 }
 
@@ -434,9 +450,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
 
                 if ((zone_local >> 11) & 1) {
                   auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                      smem_a[s], src_offset);
+                      _smem_a, src_offset);
                   *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                      smem_residual_a[s], dst_offset) = *ptr;
+                      _smem_residual_a, dst_offset) = *ptr;
                   *ptr = 0;
                 }
               }
@@ -444,7 +460,6 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           }
         }
 
-        cutlass::arch::NamedBarrier(Config::kNumComputeThreads).sync();
 
         // Load sparse matrix metadata
         uint32_t meta[NUM_MMA] = {};
@@ -630,7 +645,7 @@ class WGSpmm {
   WGSpmm(SPC::SparseMatrix& a, SPC::Matrix& b, SPC::Matrix& c,
          int block_m = 64 * groups, int block_k = 128)
       : output_matrix(c) {
-    a.Preprocess(Config::kNumHeads, Config::kNumReserve, block_m);
+    a.Preprocess(Config::kNumHeads / 2, Config::kNumReserve, block_m / 2);
     printf("%d\n", a.nnz_max);
     sparse_matrix_gpu = new SPC::CudaSparseMatrix<float>(a);
     dense_matrix_gpu = new SPC::CudaMatrix<half>(b);
