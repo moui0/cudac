@@ -3,7 +3,7 @@
 #include <string>
 #include <unordered_map>
 
-#include "utils/basic_utils.h"
+#include "utils/type_utils.h"
 #include "utils/common_utils.h"
 #include "spmm/sputnik/utils.h"
 #include "spmm/sputnik/config.h"

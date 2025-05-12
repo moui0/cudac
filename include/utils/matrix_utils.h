@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "type_utils.h"
 #include "basic_utils.h"
 
 namespace SPC {

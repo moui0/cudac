@@ -16,6 +16,7 @@
 #include "spmm/wgspmm/mma_utils.h"
 #include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
+#include "spmm/wgspmm/wgspmm_api.h"
 #include "utils/basic_utils.h"
 #include "utils/matrix_utils.h"
 
@@ -44,6 +45,7 @@ struct WGSpMMConfig {
   static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);
   static constexpr uint32_t kNumTMAThreads = 128;
   static constexpr uint32_t kNumComputeThreadsPerGroup = 128;
+  static constexpr uint32_t kNumComputeWarpGroups = groups;
   static constexpr uint32_t kNumComputeThreads =
       kNumComputeThreadsPerGroup * groups;
 
@@ -257,6 +259,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           tma_copy_2d<Config::kNumTMAMulticast>(
               &tensor_map_b, _full_barrier, smem_b[s],
               n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
+
+          static_assert(Config::kNumComputeWarpGroups == 2);
           auto block_idx1 =
               2 * m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
           auto block_idx2 =
@@ -309,6 +313,7 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
 
     constexpr uint32_t ITER = ceil_div(Config::SHAPE_K, Config::BLOCK_K);
 
+    static_assert(Config::kNumStages > 1);
     half sparse[Config::kNumStages][2][Config::kNumNNZPerIter] = {};
     half2 dense2[Config::kNumStages][2][Config::kNumNNZPerIter]
                 [Config::BLOCK_N / 8] = {};

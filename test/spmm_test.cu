@@ -1,8 +1,8 @@
 #include "spmm/_cublas.h"
 #include "spmm/_cusparse.h"
-#include "spmm/flash_llm/SpMM_API.cuh"
+#include "spmm/flash_llm/wrapper.h"
 #include "spmm/sparTA.h"
-#include "spmm/spinfer/SpMM_API.cuh"
+#include "spmm/spinfer/wrapper.h"
 #include "spmm/sputnik/sputnik.h"
 #include "spmm/wgspmm/wgspmm.h"
 #include "utils/matrix_utils.h"
@@ -93,8 +93,8 @@ TEST_F(SpMMTest1, SpInfer) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  WGSpmm<m, n, k, 32, 2, 1, 1, 4> wgspmm(sparse_matrix, dense_matrix,
-                                      output_matrix);
+  WGSpmm<m, n, k, 32, 2, 1, 2, 4> wgspmm(sparse_matrix, dense_matrix,
+                                         output_matrix);
   wgspmm.call();
   wgspmm.result();
 

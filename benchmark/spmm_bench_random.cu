@@ -1,8 +1,8 @@
 #include "spmm/_cublas.h"
 #include "spmm/_cusparse.h"
-#include "spmm/flash_llm/SpMM_API.cuh"
+#include "spmm/flash_llm/wrapper.h"
 #include "spmm/sparTA.h"
-#include "spmm/spinfer/SpMM_API.cuh"
+#include "spmm/spinfer/wrapper.h"
 #include "spmm/sputnik/sputnik.h"
 #include "spmm/wgspmm/wgspmm.h"
 #include "timer.h"
@@ -46,7 +46,7 @@ static void ReportFlops(benchmark::State& state, int m, int n, int k) {
   BENCHMARK(name)->UseManualTime();
 
 constexpr int m = 1024 * 33 * 2;
-constexpr int k = 1024 * 8;
+constexpr int k = 1024 * 8 * 2;
 constexpr int n = 32;
 constexpr int nnz = static_cast<int>(m * k * (1 - .5));
 

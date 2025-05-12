@@ -1,5 +1,6 @@
 #include "spmm/rode/rode.h"
 #include "utils/basic_utils.h"
+#include "utils/type_utils.h"
 #include "utils/common_utils.h"
 
 #include <cooperative_groups.h>

@@ -30,7 +30,7 @@
 #include <vector>
 
 #include "glog/logging.h"
-#include "utils/basic_utils.h"
+#include "utils/type_utils.h"
 #include "utils/matrix_utils.h"
 
 
@@ -730,16 +730,9 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
     ALLOC_CPY(reserve, sparse_matrix.reserve, sparse_matrix.num_blocks * n_head * n_reserve * sizeof(uint32_t));
     // residual mma
     ALLOC_CPY(residual_metas, sparse_matrix.residual_metas, sparse_matrix.compressed_len / 32 * sizeof(uint32_t));
-  }
-  // csr
-  nnz_max = sparse_matrix.nnz_max;
-  if (nnz_max != 0) {
+    // csr
+    nnz_max = sparse_matrix.nnz_max;
     ALLOC_CPY(col_val, sparse_matrix.col_val, nnz_max * rows_ * sizeof(uint32_t));
-  } else {
-    // TODO fix me
-    nnz_max = 1;
-    CUDA_CALL(cudaMalloc(&col_val, rows_ * sizeof(uint32_t)));
-    CUDA_CALL(cudaMemset(col_val, 0, rows_ * sizeof(uint32_t)));
   }
 }
 
@@ -1129,12 +1122,12 @@ SparseMatrix::SparseMatrix(int rows, int columns, float* originals, Swizzle row_
     CHECK_LE(pad_rows_to_, columns) << "Rows cannot be padded to more values than there are columns.";
 
     // calculate the matrix's non zeros
-    float zeroThreshold = 1e-7;
+    float zeroThreshold = 1e-4;
     nonzeros_           = 0;
     for (int64_t i = 0; i < rows; ++i) {
         for (int64_t j = 0; j < columns; ++j) {
             int64_t idx = i * columns + j;
-            if (abs(originals[idx]) <= zeroThreshold) {
+            if (fabs(originals[idx]) > zeroThreshold) {
                 nonzeros_++;
             }
         }
@@ -1149,7 +1142,7 @@ SparseMatrix::SparseMatrix(int rows, int columns, float* originals, Swizzle row_
     for (int64_t i = 0; i < rows; ++i) {
         for (int64_t j = 0; j < columns; ++j) {
             int64_t idx = i * columns + j;
-            if (abs(originals[idx]) > zeroThreshold) {
+            if (fabs(originals[idx]) > zeroThreshold) {
                 values[offset]         = originals[idx];
                 column_indices[offset] = j;
                 ++offset;
@@ -1679,6 +1672,9 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
 
   // auto align = columns_ / block_k;
   // nnz_max = (nnz_max + align - 1) / align * align;
+  if (nnz_max == 0) {
+    nnz_max = 1;
+  }
 
   // transpose and copy `col_val`
   col_val = new uint32_t[nnz_max * rows_];
