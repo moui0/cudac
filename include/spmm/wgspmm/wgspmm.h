@@ -16,7 +16,6 @@
 #include "spmm/wgspmm/mma_utils.h"
 #include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
-#include "spmm/wgspmm/wgspmm_api.h"
 #include "utils/basic_utils.h"
 #include "utils/matrix_utils.h"
 
@@ -192,22 +191,6 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
   }
   (Config::kNumTMAMulticast > 1) ? cute::cluster_sync() : __syncthreads();
 
-  // For pipeline unrolling
-  struct DivisibleK {};
-  struct NotDivisibleK {};
-  auto launch_k_iterations = [](const auto& func) {
-    if constexpr (Config::SHAPE_K % Config::kFullKOfAllStages == 0) {
-      // #pragma unroll
-      for (int k_iter = 0; k_iter < Config::kNumIterations; ++k_iter)
-        func(k_iter, DivisibleK{});
-    } else {
-      // #pragma unroll
-      for (int k_iter = 0; k_iter < Config::kNumIterations - 1; ++k_iter)
-        func(k_iter, DivisibleK{});
-      func(Config::kNumIterations - 1, NotDivisibleK{});
-    }
-  };
-
   // Block scheduler
   uint32_t m_block_idx = blockIdx.x, n_block_idx = blockIdx.y;
   auto scheduler = Scheduler<Config::SHAPE_M, Config::BLOCK_M, Config::BLOCK_N,
@@ -217,85 +200,77 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
   if (threadIdx.x >= Config::kNumComputeThreads) {
     // TMA warpgroup
     if (threadIdx.x == Config::kNumComputeThreads) {
-      launch_k_iterations([&](int k_iter, auto type) {
-        constexpr bool kHasDivisibleStages =
-            std::is_same_v<decltype(type), DivisibleK>;
-        constexpr int kNumInnerStages =
-            kHasDivisibleStages
-                ? Config::kNumStages
-                : (Config::SHAPE_K % Config::kFullKOfAllStages) /
-                      Config::BLOCK_K;
-        static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
-
+      for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
 #pragma unroll
-        for (uint32_t s = 0; s < kNumInnerStages; s++) {
+        for (uint32_t s = 0; s < Config::kNumStages; s++) {
           empty_barriers[s]->wait((k_iter + 1) & 1);
 
-          auto& full_barrier = *full_barriers[s];
-          auto _full_barrier = reinterpret_cast<uint64_t*>(&full_barrier);
-          auto k_block_idx = k_iter * Config::kNumStages + s;
-          auto block_idx =
-              m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
+          if (k_iter * Config::kFullKOfAllStages + s * Config::BLOCK_K <
+              Config::SHAPE_K) {
+            auto& full_barrier = *full_barriers[s];
+            auto _full_barrier = reinterpret_cast<uint64_t*>(&full_barrier);
+            auto k_block_idx = k_iter * Config::kNumStages + s;
+            auto block_idx =
+                m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
 
-          tma_copy_2d(&tensor_map_col_val, _full_barrier, smem_col_val[s],
-                      m_block_idx * Config::BLOCK_M,
-                      (k_block_idx + 1) * Config::kNumNNZPerIter);
-          tma_copy_2d(&tensor_map_meta, _full_barrier, smem_meta[s],
-                      k_block_idx * Config::BLOCK_K / 16,
-                      m_block_idx * Config::BLOCK_M / 2);
-          tma_copy_2d(&tensor_map_a, _full_barrier, smem_a[s],
-                      k_block_idx * Config::BLOCK_K_HALF,
-                      m_block_idx * Config::BLOCK_M);
-          tma_copy_2d(&tensor_map_residual_meta, _full_barrier,
-                      smem_residual_meta[s], k_block_idx * Config::BLOCK_K / 32,
-                      m_block_idx * Config::BLOCK_M / 2);
-          cute::SM90_BULK_COPY_G2S::copy(
-              zero, _full_barrier, smem_residual_a[s],
-              Config::SMEM_RESIDUAL_A_SIZE_PER_STAGE);
-          tma_copy_3d<Config::kNumTMAMulticast>(
-              &tensor_map_residual_b, _full_barrier, smem_residual_b[s],
-              n_block_idx * Config::BLOCK_N, 2,
-              k_block_idx * Config::BLOCK_K / 4);
-          tma_copy_2d<Config::kNumTMAMulticast>(
-              &tensor_map_b, _full_barrier, smem_b[s],
-              n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
+            tma_copy_2d(&tensor_map_col_val, _full_barrier, smem_col_val[s],
+                        m_block_idx * Config::BLOCK_M,
+                        (k_block_idx + 1) * Config::kNumNNZPerIter);
+            tma_copy_2d(&tensor_map_meta, _full_barrier, smem_meta[s],
+                        k_block_idx * Config::BLOCK_K / 16,
+                        m_block_idx * Config::BLOCK_M / 2);
+            tma_copy_2d(&tensor_map_a, _full_barrier, smem_a[s],
+                        k_block_idx * Config::BLOCK_K_HALF,
+                        m_block_idx * Config::BLOCK_M);
+            tma_copy_2d(&tensor_map_residual_meta, _full_barrier,
+                        smem_residual_meta[s],
+                        k_block_idx * Config::BLOCK_K / 32,
+                        m_block_idx * Config::BLOCK_M / 2);
+            cute::SM90_BULK_COPY_G2S::copy(
+                zero, _full_barrier, smem_residual_a[s],
+                Config::SMEM_RESIDUAL_A_SIZE_PER_STAGE);
+            tma_copy_3d<Config::kNumTMAMulticast>(
+                &tensor_map_residual_b, _full_barrier, smem_residual_b[s],
+                n_block_idx * Config::BLOCK_N, 2,
+                k_block_idx * Config::BLOCK_K / 4);
+            tma_copy_2d<Config::kNumTMAMulticast>(
+                &tensor_map_b, _full_barrier, smem_b[s],
+                n_block_idx * Config::BLOCK_N, k_block_idx * Config::BLOCK_K);
 
-          static_assert(Config::kNumComputeWarpGroups == 2);
-          auto block_idx1 =
-              2 * m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
-          auto block_idx2 =
-              (2 * m_block_idx + 1) * Config::SHAPE_K / Config::BLOCK_K +
-              k_block_idx;
-          cute::SM90_BULK_COPY_G2S::copy(
-              reserve +
-                  block_idx1 * Config::kNumHeads / 2 * Config::kNumReserve,
-              _full_barrier, smem_reserve[s],
-              Config::SMEM_RESERVE_SIZE_PER_STAGE / 2);
-          cute::SM90_BULK_COPY_G2S::copy(
-              reserve +
-                  block_idx2 * Config::kNumHeads / 2 * Config::kNumReserve,
-              _full_barrier,
-              smem_reserve[s] +
-                  Config::SMEM_RESERVE_SIZE_PER_STAGE / 2 / sizeof(uint32_t),
-              Config::SMEM_RESERVE_SIZE_PER_STAGE / 2);
+            static_assert(Config::kNumComputeWarpGroups == 2);
+            auto block_idx1 =
+                2 * m_block_idx * Config::SHAPE_K / Config::BLOCK_K +
+                k_block_idx;
+            auto block_idx2 =
+                (2 * m_block_idx + 1) * Config::SHAPE_K / Config::BLOCK_K +
+                k_block_idx;
+            cute::SM90_BULK_COPY_G2S::copy(
+                reserve +
+                    block_idx1 * Config::kNumHeads / 2 * Config::kNumReserve,
+                _full_barrier, smem_reserve[s],
+                Config::SMEM_RESERVE_SIZE_PER_STAGE / 2);
+            cute::SM90_BULK_COPY_G2S::copy(
+                reserve +
+                    block_idx2 * Config::kNumHeads / 2 * Config::kNumReserve,
+                _full_barrier,
+                smem_reserve[s] +
+                    Config::SMEM_RESERVE_SIZE_PER_STAGE / 2 / sizeof(uint32_t),
+                Config::SMEM_RESERVE_SIZE_PER_STAGE / 2);
 
-          full_barrier.arrive_and_expect_tx(
-              Config::SMEM_COL_VAL_SIZE_PER_STAGE +
-              Config::SMEM_META_SIZE_PER_STAGE + Config::SMEM_A_SIZE_PER_STAGE +
-              Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE +
-              Config::SMEM_RESIDUAL_A_SIZE_PER_STAGE +
-              Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
-              Config::SMEM_B_SIZE_PER_STAGE +
-              Config::SMEM_RESERVE_SIZE_PER_STAGE);
+            full_barrier.arrive_and_expect_tx(
+                Config::SMEM_COL_VAL_SIZE_PER_STAGE +
+                Config::SMEM_META_SIZE_PER_STAGE +
+                Config::SMEM_A_SIZE_PER_STAGE +
+                Config::SMEM_RESIDUAL_META_SIZE_PER_STAGE +
+                Config::SMEM_RESIDUAL_A_SIZE_PER_STAGE +
+                Config::SMEM_RESIDUAL_B_SIZE_PER_STAGE +
+                Config::SMEM_B_SIZE_PER_STAGE +
+                Config::SMEM_RESERVE_SIZE_PER_STAGE);
+          } else {
+            full_barriers[s]->arrive();
+          }
         }
-
-        // Wait unaligned cases
-#pragma unroll
-        for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
-          empty_barriers[s]->wait((k_iter + 1) & 1);
-          full_barriers[s]->arrive();
-        }
-      });
+      }
 
       // To safely deconstruct distributed shared barriers, we need another
       // round of empty waits
@@ -353,198 +328,189 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
       }
     };
 
-    launch_k_iterations([&](int k_iter, auto type) {
-      constexpr bool kHasDivisibleStages =
-          std::is_same_v<decltype(type), DivisibleK>;
-      constexpr int kNumInnerStages =
-          kHasDivisibleStages
-              ? Config::kNumStages
-              : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
-      static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
-
+    for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
 #pragma unroll
-      for (int s = 0; s < kNumInnerStages; s++) {
+      for (int s = 0; s < Config::kNumStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
 
-        // load next block from gmem to reg
+        if (k_iter * Config::kFullKOfAllStages + s * Config::BLOCK_K <
+            Config::SHAPE_K) {
+          // load next block from gmem to reg
 #pragma unroll
-        for (int i = 0; i < 2; i++) {
-          auto row_idx = warp_idx * 16 + lane_idx / 4 + i * 8;
+          for (int i = 0; i < 2; i++) {
+            auto row_idx = warp_idx * 16 + lane_idx / 4 + i * 8;
 #pragma unroll
-          for (int j = 0; j < Config::kNumNNZPerIter; j++) {
-            auto x = *(smem_col_val[s] + j * Config::BLOCK_M + row_idx);
-            uint16_t col = x >> 16;
-            sparse[(s + 1) % Config::kNumStages][i][j] =
-                __ushort_as_half(x & 0xffff);
-            auto _dense = reinterpret_cast<const half2*>(
-                dense + col * Config::SHAPE_N + n_block_idx * Config::BLOCK_N +
-                lane_idx % 4 * 2);
+            for (int j = 0; j < Config::kNumNNZPerIter; j++) {
+              auto x = *(smem_col_val[s] + j * Config::BLOCK_M + row_idx);
+              uint16_t col = x >> 16;
+              sparse[(s + 1) % Config::kNumStages][i][j] =
+                  __ushort_as_half(x & 0xffff);
+              auto _dense = reinterpret_cast<const half2*>(
+                  dense + col * Config::SHAPE_N +
+                  n_block_idx * Config::BLOCK_N + lane_idx % 4 * 2);
 #pragma unroll
-            for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              dense2[(s + 1) % Config::kNumStages][i][j][n_idx] =
-                  *(_dense + 4 * n_idx);
+              for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
+                dense2[(s + 1) % Config::kNumStages][i][j][n_idx] =
+                    *(_dense + 4 * n_idx);
+              }
             }
           }
-        }
 
-        // compute this block
+          // compute this block
 #pragma unroll
-        for (int i = 0; i < 2; i++) {
+          for (int i = 0; i < 2; i++) {
 #pragma unroll
-          for (int j = 0; j < Config::kNumNNZPerIter; j++) {
+            for (int j = 0; j < Config::kNumNNZPerIter; j++) {
 #pragma unroll
-            for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
-              haccum[n_idx * 4 + i * 2] +=
-                  sparse[s & 1][i][j] * dense2[s & 1][i][j][n_idx].x;
-              haccum[n_idx * 4 + i * 2 + 1] +=
-                  sparse[s & 1][i][j] * dense2[s & 1][i][j][n_idx].y;
+              for (int n_idx = 0; n_idx < Config::BLOCK_N / 8; n_idx++) {
+                haccum[n_idx * 4 + i * 2] +=
+                    sparse[s & 1][i][j] * dense2[s & 1][i][j][n_idx].x;
+                haccum[n_idx * 4 + i * 2 + 1] +=
+                    sparse[s & 1][i][j] * dense2[s & 1][i][j][n_idx].y;
+              }
             }
           }
-        }
 
-        // reserve
-        auto _reserve = smem_reserve[s] +
-                        warp_idx / 2 * 32 * Config::kNumReserve +
-                        lane_idx * Config::kNumReserve;
-        auto _smem_a =
-            smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF;
-        auto _smem_residual_a =
-            smem_residual_a[s] +
-            math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2;
-        /*
+          // reserve
+          auto _reserve = smem_reserve[s] +
+                          warp_idx / 2 * 32 * Config::kNumReserve +
+                          lane_idx * Config::kNumReserve;
+          auto _smem_a =
+              smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF;
+          auto _smem_residual_a =
+              smem_residual_a[s] +
+              math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2;
+          /*
          * | 15 .. 8 | 7 | 6 .. 0 |
          * | src     |   | dst    |
          */
-        uint32_t zone = _reserve[0];
-        uint16_t src_offset = zone >> 16;
-        uint16_t dst_offset = zone & 0x7fff;
-        if (zone) {
-          if (warp_idx % 2 == 0) {
-            auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                _smem_a, src_offset);
-            *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                _smem_residual_a, dst_offset) = *ptr;
-            *ptr = 0;
+          uint32_t zone = _reserve[0];
+          uint16_t src_offset = zone >> 16;
+          uint16_t dst_offset = zone & 0x7fff;
+          if (zone) {
+            if (warp_idx % 2 == 0) {
+              auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                  _smem_a, src_offset);
+              *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                  _smem_residual_a, dst_offset) = *ptr;
+              *ptr = 0;
 
-            for (int i = 1; i < Config::kNumReserve; i++) {
-              uint32_t zone = _reserve[i];
-              for (int j = 0; j < 2; j++) {
-                uint16_t zone_local = (zone >> (16 * j)) & 0xffff;
-                src_offset += ((zone_local >> 4) & 0xf);
-                dst_offset += (zone_local & 0x7);
+              for (int i = 1; i < Config::kNumReserve; i++) {
+                uint32_t zone = _reserve[i];
+                for (int j = 0; j < 2; j++) {
+                  uint16_t zone_local = (zone >> (16 * j)) & 0xffff;
+                  src_offset += ((zone_local >> 4) & 0xf);
+                  dst_offset += (zone_local & 0x7);
 
-                if ((zone_local >> 3) & 1) {
-                  auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                      _smem_a, src_offset);
-                  *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                      _smem_residual_a, dst_offset) = *ptr;
-                  *ptr = 0;
-                }
+                  if ((zone_local >> 3) & 1) {
+                    auto ptr =
+                        smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                            _smem_a, src_offset);
+                    *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                        _smem_residual_a, dst_offset) = *ptr;
+                    *ptr = 0;
+                  }
 
-                src_offset += ((zone_local >> 12) & 0xf);
-                dst_offset += ((zone_local >> 8) & 0x7);
-              }
-            }
-          } else {
-            for (int i = 1; i < Config::kNumReserve; i++) {
-              uint32_t zone = _reserve[i];
-              for (int j = 0; j < 2; j++) {
-                uint16_t zone_local = (zone >> (16 * j)) & 0xffff;
-                src_offset +=
-                    ((zone_local >> 4) & 0xf) + ((zone_local >> 12) & 0xf);
-                dst_offset += (zone_local & 0x7) + ((zone_local >> 8) & 0x7);
-
-                if ((zone_local >> 11) & 1) {
-                  auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                      _smem_a, src_offset);
-                  *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                      _smem_residual_a, dst_offset) = *ptr;
-                  *ptr = 0;
+                  src_offset += ((zone_local >> 12) & 0xf);
+                  dst_offset += ((zone_local >> 8) & 0x7);
                 }
               }
+            } else {
+              for (int i = 1; i < Config::kNumReserve; i++) {
+                uint32_t zone = _reserve[i];
+                for (int j = 0; j < 2; j++) {
+                  uint16_t zone_local = (zone >> (16 * j)) & 0xffff;
+                  src_offset +=
+                      ((zone_local >> 4) & 0xf) + ((zone_local >> 12) & 0xf);
+                  dst_offset += (zone_local & 0x7) + ((zone_local >> 8) & 0x7);
+
+                  if ((zone_local >> 11) & 1) {
+                    auto ptr =
+                        smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                            _smem_a, src_offset);
+                    *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                        _smem_residual_a, dst_offset) = *ptr;
+                    *ptr = 0;
+                  }
+                }
+              }
             }
           }
-        }
 
-        // Load sparse matrix metadata
-        uint32_t meta[Config::kNumMMA] = {};
+          // Load sparse matrix metadata
+          uint32_t meta[Config::kNumMMA] = {};
 #pragma unroll
-        for (int k = 0; k < Config::kNumMMA; k++) {
-          if (threadIdx.x % 4 < 2) {
-            meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
-                smem_meta[s], threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
+          for (int k = 0; k < Config::kNumMMA; k++) {
+            if (threadIdx.x % 4 < 2) {
+              meta[k] = load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+                  smem_meta[s],
+                  threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1));
+            }
           }
-        }
-        // MMA
+          // MMA
 #pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_arrive();
+          for (int i = 0; i < Config::kNumAccum; i++) {
+            warpgroup_fence_operand(accum[i]);
+          }
+          warpgroup_arrive();
 #pragma unroll
-        for (int k = 0; k < Config::kNumMMA; k++) {
-          auto desc_a = make_smem_desc(
-              smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
-                  k * Config::MMA_K / 2,
-              1);
-          auto desc_b = make_smem_desc(
-              smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
-          wgmma<Config>(desc_a, desc_b, accum, meta[k]);
-        }
-        warpgroup_commit_batch();
+          for (int k = 0; k < Config::kNumMMA; k++) {
+            auto desc_a = make_smem_desc(
+                smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
+                    k * Config::MMA_K / 2,
+                1);
+            auto desc_b = make_smem_desc(
+                smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
+            wgmma<Config>(desc_a, desc_b, accum, meta[k]);
+          }
+          warpgroup_commit_batch();
 #pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_wait<0>();
+          for (int i = 0; i < Config::kNumAccum; i++) {
+            warpgroup_fence_operand(accum[i]);
+          }
+          warpgroup_wait<0>();
 
-        // residual meta
-        uint32_t residual_meta[Config::kNumMMA / 2] = {};
+          // residual meta
+          uint32_t residual_meta[Config::kNumMMA / 2] = {};
 #pragma unroll
-        for (int k = 0; k < Config::kNumMMA / 2; k++) {
-          if (threadIdx.x % 4 < 2) {
-            residual_meta[k] =
-                load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
-                    smem_residual_meta[s],
-                    threadIdx.x / 4 * 4 + 2 * k + (threadIdx.x & 1));
+          for (int k = 0; k < Config::kNumMMA / 2; k++) {
+            if (threadIdx.x % 4 < 2) {
+              residual_meta[k] =
+                  load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_NONE>(
+                      smem_residual_meta[s],
+                      threadIdx.x / 4 * 4 + 2 * k + (threadIdx.x & 1));
+            }
           }
-        }
-        // residual MMA
-        // TODO remove residual mma fence ?
+          // residual MMA
+          // TODO remove residual mma fence ?
 #pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
-        }
-        warpgroup_arrive();
+          for (int i = 0; i < Config::kNumAccum; i++) {
+            warpgroup_fence_operand(accum[i]);
+          }
+          warpgroup_arrive();
 #pragma unroll
-        for (int k = 0; k < Config::kNumMMA / 2; k++) {
-          auto desc_a = make_smem_desc(
-              smem_residual_a[s] +
-                  math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
-                  k * Config::MMA_K / 2,
-              2, 0, 512);
-          auto desc_b = make_smem_desc(
-              smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
-              512);
-          wgmma<Config>(desc_a, desc_b, accum, residual_meta[k]);
-        }
-        warpgroup_commit_batch();
+          for (int k = 0; k < Config::kNumMMA / 2; k++) {
+            auto desc_a = make_smem_desc(
+                smem_residual_a[s] +
+                    math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
+                    k * Config::MMA_K / 2,
+                2, 0, 512);
+            auto desc_b = make_smem_desc(
+                smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
+                512);
+            wgmma<Config>(desc_a, desc_b, accum, residual_meta[k]);
+          }
+          warpgroup_commit_batch();
 #pragma unroll
-        for (int i = 0; i < Config::kNumAccum; i++) {
-          warpgroup_fence_operand(accum[i]);
+          for (int i = 0; i < Config::kNumAccum; i++) {
+            warpgroup_fence_operand(accum[i]);
+          }
+          warpgroup_wait<0>();
         }
-        warpgroup_wait<0>();
 
         empty_barrier_arrive(s);
       }
-
-      // Wait unaligned cases
-#pragma unroll
-      for (uint32_t s = kNumInnerStages; s < Config::kNumStages; ++s) {
-        full_barriers[s]->wait(k_iter & 1);
-        empty_barrier_arrive(s);
-      }
-    });
+    }
 
 #pragma unroll
     for (int i = 0; i < Config::kNumAccum; i++) {
