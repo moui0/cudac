@@ -93,7 +93,7 @@ TEST_F(SpMMTest1, SpInfer) {
 }
 
 TEST_F(SpMMTest1, WGSpMM) {
-  WGSpmm<m, n, k, 32, 2, 1, 2, 4> wgspmm(sparse_matrix, dense_matrix,
+  WGSpmm<m, n, k, 32, 2, 1, 2, 4, 2> wgspmm(sparse_matrix, dense_matrix,
                                          output_matrix);
   wgspmm.call();
   wgspmm.result();

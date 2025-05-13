@@ -20,7 +20,8 @@
 #include "utils/matrix_utils.h"
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
-          uint32_t multicast, uint32_t groups, uint32_t reserve>
+          uint32_t multicast, uint32_t groups, uint32_t reserve,
+          uint32_t split_k>
 struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_M = m;
   static constexpr uint32_t SHAPE_N = n;
@@ -48,9 +49,22 @@ struct WGSpMMConfig {
   static constexpr uint32_t kNumComputeThreads =
       kNumComputeThreadsPerGroup * groups;
 
-  static constexpr uint32_t kFullKOfAllStages = kNumStages * BLOCK_K;
-  static constexpr uint32_t kNumIterations =
-      ceil_div(SHAPE_K, kFullKOfAllStages);
+  static constexpr uint32_t SplitK = split_k;
+  static constexpr uint32_t kNumKBlocks = SHAPE_K / BLOCK_K;
+  // Divide `kNumKBlocks` as evenly as possible into `split_k` parts
+  static constexpr uint32_t kNumKAvgBlocks2 = kNumKBlocks / split_k;
+  static constexpr uint32_t kNumKAvgBlocks1 = kNumKAvgBlocks2 + 1;
+  static constexpr uint32_t kNumKAvgBlocks1Cnt = kNumKBlocks % split_k;
+  static constexpr uint32_t kNumKAvgBlocks2Cnt = split_k - kNumKAvgBlocks1Cnt;
+  static_assert(kNumKAvgBlocks2 * kNumKAvgBlocks2Cnt +
+                    kNumKAvgBlocks1 * kNumKAvgBlocks1Cnt ==
+                kNumKBlocks);
+
+  static constexpr uint32_t kNumIterations1 =
+      ceil_div(kNumKAvgBlocks1, kNumStages);
+  static constexpr uint32_t kNumIterations2 =
+      ceil_div(kNumKAvgBlocks2, kNumStages);
+
   static constexpr uint32_t kNumAccum = MMA_M * MMA_N / 128;
   static constexpr uint32_t kNumNNZPerIter = 1;
   static constexpr uint32_t kNumHeads = kNumComputeThreads / 2;
@@ -197,19 +211,34 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
                              Config::kNumTMAMulticast>(Config::SHAPE_N);
   scheduler.get_swizzled_block_idx(m_block_idx, n_block_idx);
 
+  uint32_t kNumIterations = 0;
+  uint32_t k_block_idx_start = 0;
+  uint32_t bound = 0;
+  if (blockIdx.z < Config::kNumKAvgBlocks1Cnt) {
+    kNumIterations = Config::kNumIterations1;
+    k_block_idx_start = blockIdx.z * Config::kNumKAvgBlocks1;
+    bound = Config::kNumKAvgBlocks1;
+  } else {
+    kNumIterations = Config::kNumIterations2;
+    k_block_idx_start =
+        Config::kNumKAvgBlocks1Cnt * Config::kNumKAvgBlocks1 +
+        (blockIdx.z - Config::kNumKAvgBlocks1Cnt) * Config::kNumKAvgBlocks2;
+    bound = Config::kNumKAvgBlocks2;
+  }
+
   if (threadIdx.x >= Config::kNumComputeThreads) {
     // TMA warpgroup
     if (threadIdx.x == Config::kNumComputeThreads) {
-      for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
+      for (uint32_t k_iter = 0; k_iter < kNumIterations; k_iter++) {
 #pragma unroll
         for (uint32_t s = 0; s < Config::kNumStages; s++) {
           empty_barriers[s]->wait((k_iter + 1) & 1);
 
-          if (k_iter * Config::kFullKOfAllStages + s * Config::BLOCK_K <
-              Config::SHAPE_K) {
+          uint32_t k_block_idx = k_iter * Config::kNumStages + s;
+          if (k_block_idx < bound) {
+            k_block_idx += k_block_idx_start;
             auto& full_barrier = *full_barriers[s];
             auto _full_barrier = reinterpret_cast<uint64_t*>(&full_barrier);
-            auto k_block_idx = k_iter * Config::kNumStages + s;
             auto block_idx =
                 m_block_idx * Config::SHAPE_K / Config::BLOCK_K + k_block_idx;
 
@@ -286,8 +315,6 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
     const auto math_wg_idx = __shfl_sync(
         0xffffffff, threadIdx.x / Config::kNumComputeThreadsPerGroup, 0);
 
-    constexpr uint32_t ITER = ceil_div(Config::SHAPE_K, Config::BLOCK_K);
-
     static_assert(Config::kNumStages > 1);
     half sparse[Config::kNumStages][2][Config::kNumNNZPerIter] = {};
     half2 dense2[Config::kNumStages][2][Config::kNumNNZPerIter]
@@ -300,7 +327,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           m_block_idx * Config::BLOCK_M + warp_idx * 16 + lane_idx / 4 + i * 8;
 #pragma unroll
       for (int j = 0; j < Config::kNumNNZPerIter; j++) {
-        auto x = col_val[j * Config::SHAPE_M + row_idx];
+        auto x = col_val[(k_block_idx_start * Config::kNumNNZPerIter + j) *
+                             Config::SHAPE_M +
+                         row_idx];
         uint16_t col = x >> 16;
         sparse[0][i][j] = __ushort_as_half(x & 0xffff);
         auto _dense = reinterpret_cast<const half2*>(
@@ -328,13 +357,12 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
       }
     };
 
-    for (int k_iter = 0; k_iter < Config::kNumIterations; k_iter++) {
+    for (uint32_t k_iter = 0; k_iter < kNumIterations; k_iter++) {
 #pragma unroll
-      for (int s = 0; s < Config::kNumStages; s++) {
+      for (uint32_t s = 0; s < Config::kNumStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
 
-        if (k_iter * Config::kFullKOfAllStages + s * Config::BLOCK_K <
-            Config::SHAPE_K) {
+        if (k_iter * Config::kNumStages + s < bound) {
           // load next block from gmem to reg
 #pragma unroll
           for (int i = 0; i < 2; i++) {
@@ -381,9 +409,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
               smem_residual_a[s] +
               math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2;
           /*
-         * | 15 .. 8 | 7 | 6 .. 0 |
-         * | src     |   | dst    |
-         */
+           * | 15 .. 8 | 7 | 6 .. 0 |
+           * | src     |   | dst    |
+           */
           uint32_t zone = _reserve[0];
           uint16_t src_offset = zone >> 16;
           uint16_t dst_offset = zone & 0x7fff;
@@ -544,9 +572,9 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
 
     // Use TMA store to write back to global memory
     if (threadIdx.x == 0) {
-      cute::SM90_TMA_STORE_2D::copy(&tensor_map_d, smem_d,
-                                    n_block_idx * Config::BLOCK_N,
-                                    m_block_idx * Config::BLOCK_M);
+      cute::SM90_TMA_STORE_2D::copy(
+          &tensor_map_d, smem_d, n_block_idx * Config::BLOCK_N,
+          blockIdx.z * Config::SHAPE_M + m_block_idx * Config::BLOCK_M);
       cute::tma_store_arrive();
       cute::tma_store_wait<0>();
     }
@@ -554,10 +582,34 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
   }
 }
 
+#define ELEMENT_PER_THREADBLOCK 256
+#define HALF_PER_128B 8
+
+__global__ static void reduction(half* output, half* reduction_workspace, int m,
+                                 int n, int split_k) {
+  half* _output = output + ELEMENT_PER_THREADBLOCK * blockIdx.x;
+  half* _reduction_workspace =
+      reduction_workspace + ELEMENT_PER_THREADBLOCK * blockIdx.x;
+
+  float results[HALF_PER_128B] = {};
+
+  for (int i = 0; i < split_k; i++) {
+#pragma unroll
+    for (int j = 0; j < HALF_PER_128B; j++) {
+      results[j] +=
+          __half2float(_reduction_workspace[threadIdx.x * HALF_PER_128B + j]);
+    }
+    _reduction_workspace += m * n;
+  }
+#pragma unroll
+  for (int j = 0; j < HALF_PER_128B; j++)
+    _output[threadIdx.x * HALF_PER_128B + j] = __float2half_rn(results[j]);
+}
+
 template <typename Config>
 void wgspmm(half* zero, uint32_t* metas, half* values, uint32_t* reserve,
             uint32_t* residual_metas, int nnz_max, uint32_t* col_val,
-            half* dense, half* output) {
+            half* dense, half* output, half* reduction_workspace) {
   // tensor map
   auto tma_meta_desc = make_2d_tma_desc(
       metas, Layout::RowMajor, Config::SHAPE_M / 2, Config::SHAPE_K / 16,
@@ -579,14 +631,19 @@ void wgspmm(half* zero, uint32_t* metas, half* values, uint32_t* reserve,
                        Config::SHAPE_N, Config::BLOCK_K, Config::BLOCK_N,
                        CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
   auto tma_d_desc =
-      make_2d_tma_desc(output, Layout::RowMajor, Config::SHAPE_M,
-                       Config::SHAPE_N, Config::BLOCK_M, Config::BLOCK_N,
-                       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
+      Config::SplitK == 1
+          ? make_2d_tma_desc(output, Layout::RowMajor, Config::SHAPE_M,
+                             Config::SHAPE_N, Config::BLOCK_M, Config::BLOCK_N,
+                             CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE)
+          : make_2d_tma_desc(reduction_workspace, Layout::RowMajor,
+                             Config::SHAPE_M * Config::SplitK, Config::SHAPE_N,
+                             Config::BLOCK_M, Config::BLOCK_N,
+                             CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
   auto tma_col_val_desc = make_2d_tma_desc(
       col_val, Layout::RowMajor, nnz_max, Config::SHAPE_M,
       Config::kNumNNZPerIter, Config::BLOCK_M, CU_TENSOR_MAP_SWIZZLE_NONE);
 
-  dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);
+  dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y, Config::SplitK);
   dim3 block_dim(Config::kNumTMAThreads + Config::kNumComputeThreads);
 
   CUDA_CALL(cudaFuncSetAttribute(wgspmm_kernel<Config>,
@@ -598,20 +655,29 @@ void wgspmm(half* zero, uint32_t* metas, half* values, uint32_t* reserve,
       zero, dense, reserve, nnz_max, col_val, tma_col_val_desc, tma_meta_desc,
       tma_a_desc, tma_residual_meta_desc, tma_residual_b_desc, tma_b_desc,
       tma_d_desc);
+
+  if (Config::SplitK > 1) {
+    static_assert(Config::SHAPE_M * Config::SHAPE_N % 256 == 0);
+    reduction<<<(Config::SHAPE_M * Config::SHAPE_N) / 256, 32, 0>>>(
+        output, reduction_workspace, Config::SHAPE_M, Config::SHAPE_N,
+        Config::SplitK);
+  }
   CUDA_CALL(cudaDeviceSynchronize());
 }
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
-          uint32_t multicast, uint32_t groups, uint32_t reserve>
+          uint32_t multicast, uint32_t groups, uint32_t reserve,
+          uint32_t split_k>
 class WGSpmm {
  public:
   SPC::Matrix& output_matrix;
   SPC::CudaSparseMatrix<float>* sparse_matrix_gpu;
   SPC::CudaMatrix<half>* dense_matrix_gpu;
   SPC::CudaMatrix<half>* output_matrix_gpu;
-  half* zero;
+  half *zero, *reduction_workspace;
 
-  using Config = WGSpMMConfig<m, n, k, N, stages, multicast, groups, reserve>;
+  using Config =
+      WGSpMMConfig<m, n, k, N, stages, multicast, groups, reserve, split_k>;
 
   WGSpmm(SPC::SparseMatrix& a, SPC::Matrix& b, SPC::Matrix& c)
       : output_matrix(c) {
@@ -624,18 +690,23 @@ class WGSpmm {
     auto sz = Config::BLOCK_M * Config::BLOCK_K / 4 * sizeof(half);
     CUDA_CALL(cudaMalloc(&zero, sz));
     CUDA_CALL(cudaMemset(zero, 0, sz));
+    sz = Config::SHAPE_M * Config::SHAPE_N * Config::SplitK * sizeof(half);
+    CUDA_CALL(cudaMalloc(&reduction_workspace, sz));
   }
   ~WGSpmm() {
     delete sparse_matrix_gpu;
     delete dense_matrix_gpu;
     delete output_matrix_gpu;
+    CUDA_CALL(cudaFree(zero));
+    CUDA_CALL(cudaFree(reduction_workspace));
   }
   void call() {
     wgspmm<Config>(zero, sparse_matrix_gpu->metas, sparse_matrix_gpu->values,
                    sparse_matrix_gpu->reserve,
                    sparse_matrix_gpu->residual_metas,
                    sparse_matrix_gpu->nnz_max, sparse_matrix_gpu->col_val,
-                   dense_matrix_gpu->Values(), output_matrix_gpu->Values());
+                   dense_matrix_gpu->Values(), output_matrix_gpu->Values(),
+                   reduction_workspace);
   }
   void result() { output_matrix.InitFromCudaMatrix(*output_matrix_gpu); }
 };

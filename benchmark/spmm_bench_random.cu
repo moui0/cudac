@@ -71,7 +71,7 @@ STATIC_OBJ_DEF(spinfer, new SpInfer(sparse_matrix, dense_matrix_transposed,
                                     output_matrix_transposed, 7, true));
 STATIC_OBJ_DEF(cublas, new CuBLAS(sparse_matrix, dense_matrix_transposed,
                                   output_matrix_transposed, true));
-using WGSpmmBenchMark = WGSpmm<m, n, k, n, 2, 1, 2, 4>;
+using WGSpmmBenchMark = WGSpmm<m, n, k, n, 2, 1, 2, 4, 1>;
 STATIC_OBJ_DEF(wgspmm, new WGSpmmBenchMark(sparse_matrix, dense_matrix,
                                            output_matrix));
 
