@@ -72,18 +72,19 @@ namespace SPC {
 class Sputnik {
 public:
     SPC::Matrix &output_matrix;
-    SPC::CudaSparseMatrix<float> sparse_matrix_gpu;
-    SPC::CudaMatrix<float> dense_matrix_gpu;
-    SPC::CudaMatrix<float> output_matrix_gpu;
+    SPC::CudaSparseMatrix<half2> sparse_matrix_gpu;
+    SPC::CudaMatrix<half2> dense_matrix_gpu;
+    SPC::CudaMatrix<half2> output_matrix_gpu;
 
     Sputnik(SPC::SparseMatrix &a, SPC::Matrix &b, SPC::Matrix &c)
         : output_matrix(c),
-          sparse_matrix_gpu(a), dense_matrix_gpu(b), output_matrix_gpu(c) {
-    }
+        sparse_matrix_gpu(SPC::SparseMatrix(a.Rows(), a.Columns(), SPC::Matrix(a).Values(), SPC::SORTED, 2)),
+        dense_matrix_gpu(b),
+        output_matrix_gpu(c) {}
     ~Sputnik() {
     }
     void call() {
-        CUDA_CALL(SPC::SputnikSpmm(
+        CUDA_CALL(SPC::CudaSpmm(
             sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(), dense_matrix_gpu.Columns(),
             sparse_matrix_gpu.Nonzeros(), sparse_matrix_gpu.RowIndices(),
             sparse_matrix_gpu.Values(), sparse_matrix_gpu.RowOffsets(),
