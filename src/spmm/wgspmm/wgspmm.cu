@@ -82,16 +82,30 @@ void wgspmm(int m, int n, int k, half* zero, uint32_t* metas, half* values,
     }
     // opt-30B
     else if (m == 21504 && k == 7168) {
-      return wgspmm<WGSpMMConfig<21504, 32, 7168, 32, 2, 1, 2, 4, 1>>(
+      return wgspmm<WGSpMMConfig<21504, 32, 7168, 32, 2, 1, 2, 4, 3>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     } else if (m == 7168 && k == 7168) {
-      return wgspmm<WGSpMMConfig<7168, 32, 7168, 32, 2, 1, 2, 4, 1>>(
+      return wgspmm<WGSpMMConfig<7168, 32, 7168, 32, 2, 1, 2, 4, 4>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     } else if(m == 28672 && k == 7168) {
       return wgspmm<WGSpMMConfig<28672, 32, 7168, 32, 2, 1, 2, 4, 1>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     } else if (m == 7168 && k == 28672) {
-      return wgspmm<WGSpMMConfig<7168, 32, 28672, 32, 2, 1, 2, 4, 1>>(
+      return wgspmm<WGSpMMConfig<7168, 32, 28672, 32, 2, 1, 2, 4, 4>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    }
+    // opt-66B
+    else if (m == 27648 && k == 9216) {
+      return wgspmm<WGSpMMConfig<27648, 32, 9216, 32, 2, 1, 2, 4, 1>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    } else if (m == 9216 && k == 9216) {
+      return wgspmm<WGSpMMConfig<9216, 32, 9216, 32, 2, 1, 2, 4, 3>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    } else if (m == 36864 && k == 9216) {
+      return wgspmm<WGSpMMConfig<36864, 32, 9216, 32, 2, 1, 2, 4, 4>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    } else if (m == 9216 && k == 36864) {
+      return wgspmm<WGSpMMConfig<9216, 32, 36864, 32, 2, 1, 2, 4, 7>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     }
   }
