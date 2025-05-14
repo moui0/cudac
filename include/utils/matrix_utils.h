@@ -355,6 +355,8 @@ public:
   int n_segs_residue;
 
   // mma
+  int num_blocks = 0;
+  int compressed_len = 0;
   half *values = nullptr;
   uint32_t *metas = nullptr;
   // reserve

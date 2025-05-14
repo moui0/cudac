@@ -255,6 +255,15 @@ class SpInfer {
     CUDA_CALL(cudaMalloc(&max_nnz_intilev3_gpu, sizeof(int)));
     CUDA_CALL(cudaMemcpy(max_nnz_intilev3_gpu, &max_nnz_intilev3, sizeof(int),
                          cudaMemcpyHostToDevice));
+
+    uint32_t _sz =
+        sizeof(half) * val_count_v3          // Compressed_Val
+        + sizeof(int) * (num_gtilesv3 + 1)   // bitmap_TileOffsets_global
+        + sizeof(int) * (num_mtilesv3)       // bitmap_TileOffsets_median
+        + sizeof(uint64_t) * (num_ltilesv3)  // bitmap
+        + sizeof(int)                        // max_nnz_intile
+        ;
+    printf("spinfer total size: %u\n", _sz);
   }
   ~SpInfer() {
     CUDA_CALL(cudaFree(bitmap_TileOffsets_gpu_v3));

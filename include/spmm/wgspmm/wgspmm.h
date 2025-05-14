@@ -692,6 +692,19 @@ class WGSpmm {
     CUDA_CALL(cudaMemset(zero, 0, sz));
     sz = Config::SHAPE_M * Config::SHAPE_N * Config::SplitK * sizeof(half);
     CUDA_CALL(cudaMalloc(&reduction_workspace, sz));
+
+    uint32_t _sz =
+        sizeof(uint32_t) * sparse_matrix_gpu->compressed_len / 16  // metas
+        + sizeof(half) * sparse_matrix_gpu->compressed_len         // values
+        +
+        sizeof(uint32_t) * sparse_matrix_gpu->num_blocks *
+            sparse_matrix_gpu->n_head * sparse_matrix_gpu->n_reserve  // reserve
+        + sizeof(uint32_t) * sparse_matrix_gpu->compressed_len /
+              32  // residual metas
+        + sizeof(uint32_t) * sparse_matrix_gpu->Rows() *
+              (sparse_matrix_gpu->Columns() / Config::BLOCK_K)  // TODO col_val
+        ;
+    printf("wgspmm total size: %u\n", _sz);
   }
   ~WGSpmm() {
     delete sparse_matrix_gpu;

@@ -719,6 +719,8 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
   } while (0)
   
   if (sparse_matrix.compressed_len > 0) {
+    compressed_len = sparse_matrix.compressed_len;
+    num_blocks = sparse_matrix.num_blocks;
     // mma
     auto buf = float2half(sparse_matrix.values, sparse_matrix.compressed_len);
     ALLOC_CPY(values, buf, sparse_matrix.compressed_len * sizeof(half));

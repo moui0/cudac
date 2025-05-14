@@ -201,6 +201,15 @@ class SparTA {
     sparse_matrix_gpu = new SPC::CudaSparseMatrix<half2>(
         SPC::SparseMatrix(m, k, A_float_h, SPC::IDENTITY, 4));
     free(A_float_h);
+
+    uint32_t _sz =
+        compressed_size +
+        sparse_matrix_gpu->Rows() * sizeof(int)          // row indices
+        + (sparse_matrix_gpu->Rows() + 1) * sizeof(int)  // row offsets
+        + sparse_matrix_gpu->Nonzeros() * sizeof(int)    // column indices
+        + sparse_matrix_gpu->Nonzeros() * sizeof(half)   // values
+        ;
+    printf("sparta total size: %u\n", _sz);
   }
   ~SparTA() {
     //~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

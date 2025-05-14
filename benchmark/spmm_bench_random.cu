@@ -48,7 +48,7 @@ static void ReportFlops(benchmark::State& state, int m, int n, int k) {
 constexpr int m = 1024 * 33 * 2;
 constexpr int k = 1024 * 8 * 2;
 constexpr int n = 32;
-constexpr int nnz = static_cast<int>(m * k * (1 - .99));
+constexpr int nnz = static_cast<int>(m * k * (1 - .5));
 
 std::mt19937 generator(std::random_device{}());
 SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator,
