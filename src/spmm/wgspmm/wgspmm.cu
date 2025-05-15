@@ -108,6 +108,17 @@ void wgspmm(int m, int n, int k, half* zero, uint32_t* metas, half* values,
       return wgspmm<WGSpMMConfig<9216, 32, 36864, 32, 2, 1, 2, 4, 7>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     }
+    // llama3-70b
+    else if (m == 8192 && k == 8192) {
+      return wgspmm<WGSpMMConfig<8192, 32, 8192, 32, 2, 1, 2, 4, 4>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    } else if (m == 8192 && k == 28672) {
+      return wgspmm<WGSpMMConfig<8192, 32, 28672, 32, 2, 1, 2, 4, 4>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    } else if (m == 28672 && k == 8192) {
+      return wgspmm<WGSpMMConfig<28672, 32, 8192, 32, 2, 1, 2, 4, 1>>(
+          zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
+    }
   }
   printf("[Error] unsupport matrix size: %dx%dx%d\n", m, n, k);
   // exit(-1);
