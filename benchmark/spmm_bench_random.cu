@@ -1,3 +1,4 @@
+#include "setting.h"
 #include "spmm/_cublas.h"
 #include "spmm/_cusparse.h"
 #include "spmm/flash_llm/wrapper.h"
@@ -45,10 +46,10 @@ static void ReportFlops(benchmark::State& state, int m, int n, int k) {
   BENCHMARK_DEF(name, expr);         \
   BENCHMARK(name)->UseManualTime();
 
-constexpr int m = 1024 * 33 * 2;
-constexpr int k = 1024 * 8 * 2;
-constexpr int n = 32;
-constexpr int nnz = static_cast<int>(m * k * (1 - .5));
+constexpr int m = _SHAPE_M;
+constexpr int k = _SHAPE_K;
+constexpr int n = _SHAPE_N;
+constexpr int nnz = static_cast<int>(m * k * (1 - _SPARSITY));
 
 std::mt19937 generator(std::random_device{}());
 SPC::SparseMatrix sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator,
@@ -65,15 +66,19 @@ STATIC_OBJ_DEF(sputnik,
 #if ENABLE_SPARTA
 STATIC_OBJ_DEF(sparta, new SparTA(sparse_matrix, dense_matrix, output_matrix));
 #endif
-STATIC_OBJ_DEF(flashllm, new FlashLLM(sparse_matrix, dense_matrix_transposed,
-                                      output_matrix_transposed, 7, true));
-STATIC_OBJ_DEF(spinfer, new SpInfer(sparse_matrix, dense_matrix_transposed,
-                                    output_matrix_transposed, 7, true));
+STATIC_OBJ_DEF(flashllm,
+               new FlashLLM(sparse_matrix, dense_matrix_transposed,
+                            output_matrix_transposed, _FLASHLLM_SPLIT_K, true));
+STATIC_OBJ_DEF(spinfer,
+               new SpInfer(sparse_matrix, dense_matrix_transposed,
+                           output_matrix_transposed, _FLASHLLM_SPLIT_K, true));
 STATIC_OBJ_DEF(cublas, new CuBLAS(sparse_matrix, dense_matrix_transposed,
                                   output_matrix_transposed, true));
-using WGSpmmBenchMark = WGSpmm<m, n, k, n, 2, 1, 2, 4, 1>;
-STATIC_OBJ_DEF(wgspmm, new WGSpmmBenchMark(sparse_matrix, dense_matrix,
-                                           output_matrix));
+using WGSpmmBenchMark =
+    WGSpmm<m, n, k, _WGSPMM_BLOCK_N, _WGSPMM_STAGES, _WGSPMM_MULTICAST,
+           _WGSPMM_GROUPS, _WGSPMM_RESERVE, _WGSPMM_SPLIT_K>;
+STATIC_OBJ_DEF(wgspmm,
+               new WGSpmmBenchMark(sparse_matrix, dense_matrix, output_matrix));
 
 BENCHMARK_CUSTOM(BM_CuSPARSE, cusparse()->call());
 BENCHMARK_CUSTOM(BM_Sputnik, sputnik()->call());

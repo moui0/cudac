@@ -84,7 +84,7 @@ struct WGSpMMConfig {
       ceil_div(kNumKAvgBlocks2, kNumStages);
 
   static constexpr uint32_t kNumAccum = MMA_M * MMA_N / 128;
-  static constexpr uint32_t kNumNNZPerIter = 6;
+  static constexpr uint32_t kNumNNZPerIter = 1;
   static constexpr uint32_t kNumHeads = kNumComputeThreads / 2;
   static constexpr uint32_t kNumReserve = reserve;
 

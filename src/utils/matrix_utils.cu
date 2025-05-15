@@ -1674,9 +1674,7 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
 
   // auto align = columns_ / block_k;
   // nnz_max = (nnz_max + align - 1) / align * align;
-  if (nnz_max == 0) {
-    nnz_max = 1;
-  }
+  nnz_max = max(nnz_max, columns_ / block_k + 1); // TODO fixme
 
   // transpose and copy `col_val`
   col_val = new uint32_t[nnz_max * rows_];
