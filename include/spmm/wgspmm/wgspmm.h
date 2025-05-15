@@ -36,6 +36,24 @@ struct WGSpMMConfig {
   static constexpr uint32_t BLOCK_K = 128;
   static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;
 
+  static_assert(BLOCK_N == 8 || BLOCK_N == 16 || BLOCK_N == 32 ||
+                BLOCK_N == 64);
+  static constexpr CUtensorMapSwizzle B_SWIZZLE =
+      BLOCK_N == 8    ? CU_TENSOR_MAP_SWIZZLE_NONE
+      : BLOCK_N == 16 ? CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_32B
+      : BLOCK_N == 32 ? CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B
+                      : CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B;
+  static constexpr uint32_t B_LAYOUT_TYPE =
+      B_SWIZZLE == CU_TENSOR_MAP_SWIZZLE_128B  ? 1
+      : B_SWIZZLE == CU_TENSOR_MAP_SWIZZLE_64B ? 2
+      : B_SWIZZLE == CU_TENSOR_MAP_SWIZZLE_32B ? 3
+                                               : 0;
+  static constexpr uint32_t B_STRIDE_OFFSET =
+      B_SWIZZLE == CU_TENSOR_MAP_SWIZZLE_128B  ? 1024
+      : B_SWIZZLE == CU_TENSOR_MAP_SWIZZLE_64B ? 512
+      : B_SWIZZLE == CU_TENSOR_MAP_SWIZZLE_32B ? 256
+                                               : 128;
+
   static constexpr uint32_t kNumMMA = BLOCK_K / MMA_K;
 
   static constexpr uint32_t kNumStages = stages;
@@ -66,7 +84,7 @@ struct WGSpMMConfig {
       ceil_div(kNumKAvgBlocks2, kNumStages);
 
   static constexpr uint32_t kNumAccum = MMA_M * MMA_N / 128;
-  static constexpr uint32_t kNumNNZPerIter = 1;
+  static constexpr uint32_t kNumNNZPerIter = 6;
   static constexpr uint32_t kNumHeads = kNumComputeThreads / 2;
   static constexpr uint32_t kNumReserve = reserve;
 
@@ -488,7 +506,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
                     k * Config::MMA_K / 2,
                 1);
             auto desc_b = make_smem_desc(
-                smem_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0, 512);
+                smem_b[s] + k * Config::MMA_K * Config::MMA_N,
+                Config::B_LAYOUT_TYPE, 128, Config::B_STRIDE_OFFSET);
             wgmma<Config>(desc_a, desc_b, accum, meta[k]);
           }
           warpgroup_commit_batch();
@@ -524,8 +543,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
                     k * Config::MMA_K / 2,
                 2, 0, 512);
             auto desc_b = make_smem_desc(
-                smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N, 2, 0,
-                512);
+                smem_residual_b[s] + k * Config::MMA_K * Config::MMA_N,
+                Config::B_LAYOUT_TYPE, 128, Config::B_STRIDE_OFFSET);
             wgmma<Config>(desc_a, desc_b, accum, residual_meta[k]);
           }
           warpgroup_commit_batch();
@@ -625,11 +644,10 @@ void wgspmm(half* zero, uint32_t* metas, half* values, uint32_t* reserve,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);  // TODO 32B
   auto tma_residual_b_desc = make_3d_tma_desc(
       dense, Config::SHAPE_N, 4, Config::SHAPE_K / 4, Config::BLOCK_N, 2,
-      Config::BLOCK_K / 4, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
-  auto tma_b_desc =
-      make_2d_tma_desc(dense, Layout::RowMajor, Config::SHAPE_K,
-                       Config::SHAPE_N, Config::BLOCK_K, Config::BLOCK_N,
-                       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_64B);
+      Config::BLOCK_K / 4, Config::B_SWIZZLE);
+  auto tma_b_desc = make_2d_tma_desc(dense, Layout::RowMajor, Config::SHAPE_K,
+                                     Config::SHAPE_N, Config::BLOCK_K,
+                                     Config::BLOCK_N, Config::B_SWIZZLE);
   auto tma_d_desc =
       Config::SplitK == 1
           ? make_2d_tma_desc(output, Layout::RowMajor, Config::SHAPE_M,
@@ -693,18 +711,18 @@ class WGSpmm {
     sz = Config::SHAPE_M * Config::SHAPE_N * Config::SplitK * sizeof(half);
     CUDA_CALL(cudaMalloc(&reduction_workspace, sz));
 
-    uint32_t _sz =
-        sizeof(uint32_t) * sparse_matrix_gpu->compressed_len / 16  // metas
-        + sizeof(half) * sparse_matrix_gpu->compressed_len         // values
-        +
-        sizeof(uint32_t) * sparse_matrix_gpu->num_blocks *
-            sparse_matrix_gpu->n_head * sparse_matrix_gpu->n_reserve  // reserve
-        + sizeof(uint32_t) * sparse_matrix_gpu->compressed_len /
-              32  // residual metas
-        + sizeof(uint32_t) * sparse_matrix_gpu->Rows() *
-              (sparse_matrix_gpu->Columns() / Config::BLOCK_K)  // TODO col_val
-        ;
-    printf("wgspmm total size: %u\n", _sz);
+    // uint32_t _sz =
+    //     sizeof(uint32_t) * sparse_matrix_gpu->compressed_len / 16  // metas
+    //     + sizeof(half) * sparse_matrix_gpu->compressed_len         // values
+    //     +
+    //     sizeof(uint32_t) * sparse_matrix_gpu->num_blocks *
+    //         sparse_matrix_gpu->n_head * sparse_matrix_gpu->n_reserve  // reserve
+    //     + sizeof(uint32_t) * sparse_matrix_gpu->compressed_len /
+    //           32  // residual metas
+    //     + sizeof(uint32_t) * sparse_matrix_gpu->Rows() *
+    //           (sparse_matrix_gpu->Columns() / Config::BLOCK_K)  // TODO col_val
+    //     ;
+    // printf("wgspmm total size: %u\n", _sz);
   }
   ~WGSpmm() {
     delete sparse_matrix_gpu;

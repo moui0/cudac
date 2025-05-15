@@ -59,10 +59,10 @@ class FlashLLM {
     CUDA_CALL(cudaMalloc(reinterpret_cast<void**>(&Reduction_Workspace),
                          sizeof(half) * m * n * Split_K));
 
-    uint32_t _sz = NNZ * sizeof(uint32_t)      // NZWeights
-                   + NumOffsets * sizeof(int)  // TileOffsets
-        ;
-    printf("flashllm total size: %u\n", _sz);
+    // uint32_t _sz = NNZ * sizeof(uint32_t)      // NZWeights
+    //                + NumOffsets * sizeof(int)  // TileOffsets
+    //     ;
+    // printf("flashllm total size: %u\n", _sz);
   }
   ~FlashLLM() {
     delete sparse_matrix_gpu_dense_form;
