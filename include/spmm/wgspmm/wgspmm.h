@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <cute/arch/copy_sm75.hpp>
 #include <cute/arch/copy_sm90_desc.hpp>
+#include <cute/numeric/arithmetic_tuple.hpp>
+#include <cute/numeric/numeric_types.hpp>
 #include "spmm/wgspmm/mma_utils.h"
 #include "spmm/wgspmm/scheduler.h"
 #include "spmm/wgspmm/tma_utils.h"
@@ -131,6 +133,14 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
     smem_meta[i] = reinterpret_cast<uint32_t*>(
         smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
         Config::SMEM_B_SIZE + i * Config::SMEM_META_SIZE_PER_STAGE);
+
+    // if (threadIdx.x == 0 && blockIdx.x == 0) {
+    //   printf("Stage %d:\n", i);
+    //   printf("  smem_a[%d]     (@ %p): %saligned\n", i, smem_a[i], (reinterpret_cast<uintptr_t>(smem_a[i]) % 128 == 0) ? "" : "NOT ");
+    //   printf("  smem_b1[%d]    (@ %p): %saligned\n", i, smem_b1[i], (reinterpret_cast<uintptr_t>(smem_b1[i]) % 128 == 0) ? "" : "NOT ");
+    //   printf("  smem_b2[%d]    (@ %p): %saligned\n", i, smem_b2[i], (reinterpret_cast<uintptr_t>(smem_b2[i]) % 128 == 0) ? "" : "NOT ");
+    //   printf("  smem_meta[%d]  (@ %p): %saligned\n", i, smem_meta[i], (reinterpret_cast<uintptr_t>(smem_meta[i]) % 128 == 0) ? "" : "NOT ");
+    // }
   }
 
   // Fill barriers
@@ -264,9 +274,6 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
               : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
       static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
 
-      constexpr int NUM_MMA = Config::BLOCK_K / Config::MMA_K;
-      constexpr int NUM_MMA_HALF = NUM_MMA / 2;
-
 #pragma unroll
       for (int s = 0; s < kNumInnerStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
@@ -285,62 +292,89 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
 
         if constexpr (Config::kUseMMA) {
           // mma 64xNx128
+          auto load_a = [&](auto m, auto k) {
+            auto a_u32_ptr = reinterpret_cast<const uint32_t*>(smem_a[s]);
+            auto offset = m * Config::BLOCK_K_HALF + k;
+
+            return load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_128B>(
+                a_u32_ptr, offset / 2);
+          };
+
+          auto load_b = [&](auto n, auto k) {
+            auto b1_u32_ptr = reinterpret_cast<const uint32_t*>(smem_b1[s]);
+            auto b2_u32_ptr = reinterpret_cast<const uint32_t*>(smem_b2[s]);
+            auto offset = n * Config::BLOCK_K_HALF + k;
+
+            if (k < Config::BLOCK_K_HALF) {
+              return load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_128B>(
+                  b1_u32_ptr, offset / 2);
+            } else {
+              return load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_128B>(
+                  b2_u32_ptr, (offset - 64) / 2);
+            }
+          };
 
 #pragma unroll
-          for (int iter_n = 0; iter_n < Config::BLOCK_N;
-               iter_n += Config::MMA_N) {
+          for (int iter_n = 0;
+               iter_n < Config::BLOCK_N / Config::MMA_N /*N/8*/; iter_n++) {
             //mma 64x8x128
 
 #pragma unroll
-            for (int k = 0; k < NUM_MMA; k++) {
+            for (int iter_k = 0;
+                 iter_k < Config::BLOCK_K / Config::MMA_K /*128/32 = 4*/;
+                 iter_k++) {
               // mma 64x8x32
 
-              // ldmatrix x4
               // whole warp group loads 64x32 a (sparse, 64x16 actual size)
               // each warp loads 16x32 a (sparse, 16x16 actual size)
               //         [a00, a01]
               // a_mma = [a10, a11]
+              // each element above (a00, a01, a10, a11) is 8x8 (in actual size)
               uint32_t a00, a01, a10, a11;
               {
-                int warp_m = warp_idx;           // 0, 1, 2, 3
-                int lane_m = lane_idx % 16;      // 0-15, 0-15
-                int lane_k = lane_idx / 16 * 8;  // 0, 8
-                auto smem_a_ptr =
-                    smem_a[s] + (warp_m * 16 + lane_m) * Config::BLOCK_K_HALF +
-                    (k * 16 + lane_k);  // start of each continguous row
-                cute::SM75_U32x4_LDSM_N::copy(
-                    reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a10,
-                    a01, a11);
+                auto warp_m = warp_idx;          // 0, 1, 2, 3
+                auto lane_m = lane_idx / 4;      // 0, 1, 2, ..., 7
+                auto lane_k = lane_idx % 4 * 2;  // 0, 2, 4, 6
+
+                auto m = 16 * warp_m + lane_m;
+                auto k = 16 * iter_k + lane_k;
+
+                a00 = load_a(m + 0, k + 0);
+                a10 = load_a(m + 8, k + 0);
+                a01 = load_a(m + 0, k + 8);
+                a11 = load_a(m + 8, k + 8);
               }
 
-              // ldmatrix x4
-              // each warp loads 8x32 b (dense) broadcasted
+              // each warp loads 8x32 b (dense), broadcasted
               //         [b0]
               // b_mma = [b1]
               //         [b2]
               //         [b3]
               uint32_t b0, b1, b2, b3;
               {
-                int lane_n = lane_idx % 8;      // 0-7, 0-7, 0-7, 0-7
-                int lane_k = lane_idx / 8 * 8;  // 0, 8, 16, 24
-                auto smem_b_ptr = (k < 2 ? smem_b1[s] : smem_b2[s] - 2 * 32) +
-                                  (iter_n + lane_n) * Config::BLOCK_K_HALF +
-                                  (k * 32 + lane_k);
-                cute::SM75_U32x4_LDSM_N::copy(
-                    reinterpret_cast<cute::uint128_t&>(*smem_b_ptr), b0, b1, b2,
-                    b3);
+
+                auto lane_n = lane_idx / 4;      // 0, 1, 2, ..., 7
+                auto lane_k = lane_idx % 4 * 2;  // 0, 2, 4, 6
+
+                auto n = 8 * iter_n + lane_n;
+                auto k = 32 * iter_k + lane_k;
+
+                b0 = load_b(n, k + 0);
+                b1 = load_b(n, k + 8);
+                b2 = load_b(n, k + 16);
+                b3 = load_b(n, k + 24);
               }
 
               // mma
               // each warp has 16xn accumumator
-              // each thread has 4 halfs per (N / 8), or 2 u32 per (N / 8)
+              // each thread has 4 halfs per iter_n, or 2 u32 per iter_n
               // accum = accum + a_mma @ b_mma
               uint32_t meta =
-                  smem_meta[s][threadIdx.x / 4 * 8 + 2 * k + (threadIdx.x & 1)];
-              uint32_t& accum0 =
-                  reinterpret_cast<uint32_t&>(accum[(iter_n / 8) * 4 + 0]);
-              uint32_t& accum1 =
-                  reinterpret_cast<uint32_t&>(accum[(iter_n / 8) * 4 + 2]);
+                  load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_32B>(
+                      smem_meta[s],
+                      threadIdx.x / 4 * 8 + 2 * iter_k + (threadIdx.x & 1));
+              uint32_t& accum0 = reinterpret_cast<uint32_t&>(accum[4 * iter_n + 0]);
+              uint32_t& accum1 = reinterpret_cast<uint32_t&>(accum[4 * iter_n + 2]);
               SM80_16x8x32_F16F16F16_SparseOrdered_ROWCOL::fma(
                   accum0, accum1, a00, a10, a01, a11, b0, b1, b2, b3, accum0,
                   accum1, meta);
@@ -354,6 +388,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_meta,
           // #endif
 
 #ifdef WGMMA_AVALIABLE
+          constexpr int NUM_MMA = Config::BLOCK_K / Config::MMA_K;
+          constexpr int NUM_MMA_HALF = NUM_MMA / 2;
+
 #pragma unroll
           for (int i = 0; i < Config::kNumAccum / 2; i++) {
             warpgroup_fence_operand(reinterpret_cast<uint32_t*>(accum)[i]);
@@ -440,13 +477,13 @@ void wgspmm(uint32_t* metadata_gpu, half* sparse_gpu, half* dense_gpu,
   // tensor map
   auto tma_meta_desc = make_2d_tma_desc(
       metadata_gpu, Layout::RowMajor, m / 2, k / 16, Config::BLOCK_M / 2,
-      Config::BLOCK_K / 16, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
+      Config::BLOCK_K / 16, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_32B);
   auto tma_a_desc = make_2d_tma_desc(
       sparse_gpu, Layout::RowMajor, m, k / 2, Config::BLOCK_M,
-      Config::BLOCK_K_HALF, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
+      Config::BLOCK_K_HALF, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
   auto tma_b_desc = make_2d_tma_desc(
       dense_gpu, Layout::ColMajor, k, n, Config::BLOCK_K_HALF, Config::BLOCK_N,
-      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
   auto tma_d_desc = make_2d_tma_desc(
       output_gpu, Layout::RowMajor, m, n, Config::BLOCK_M, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);

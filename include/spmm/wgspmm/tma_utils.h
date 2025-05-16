@@ -212,7 +212,7 @@ __device__ __forceinline__ void tma_copy(void const* desc_ptr,
 // Load an element from shared memory with swizzling applied.
 // Parameters:
 //   smem: Pointer to shared memory
-//   origin_offset: Element offset in the logical tensor
+//   origin_offset: **Element** offset in the logical tensor
 //   swizzle_mode: Swizzle mode (compile-time constant)
 // Returns:
 //   The value of type T loaded from the swizzled location in shared memory
@@ -220,6 +220,8 @@ __device__ __forceinline__ void tma_copy(void const* desc_ptr,
 template <typename T, CUtensorMapSwizzle swizzle_mode>
 __device__ __forceinline__ T load_smem_swizzle(const T* smem,
                                                int origin_offset) {
+  // swizzle unit: 128 byte, the width of the shared memory
+  // swizzle atom: 16 byte, the element being swapped in the width
   constexpr int SWIZZLE_UNIT_SIZE = 128;
   constexpr int SWIZZLE_ATOM_SIZE = 16;
   constexpr int NUM_ELEMENTS_PER_ATOM = SWIZZLE_ATOM_SIZE / sizeof(T);
@@ -227,13 +229,14 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
   static_assert(SWIZZLE_ATOM_SIZE >= sizeof(T));
   static_assert(SWIZZLE_ATOM_SIZE % sizeof(T) == 0);
 
-  // Compute atom/row/column indices for swizzling
-  int offset_in_atom = origin_offset % NUM_ELEMENTS_PER_ATOM;
-  int origin_atom_offset = origin_offset / NUM_ELEMENTS_PER_ATOM;
-  int origin_atom_row = origin_atom_offset / NUM_ATOM_PER_UNIT;
-  int origin_atom_col = origin_atom_offset % NUM_ATOM_PER_UNIT;
-  int swizzle_atom_row = origin_atom_row, swizzle_atom_col;
-  if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_128B) {
+  int offset_in_atom = origin_offset % NUM_ELEMENTS_PER_ATOM; // sub-atom offset
+  int origin_atom_offset = origin_offset / NUM_ELEMENTS_PER_ATOM; // offset in atom size
+  int origin_atom_row = origin_atom_offset / NUM_ATOM_PER_UNIT; // row index of atom
+  int origin_atom_col = origin_atom_offset % NUM_ATOM_PER_UNIT; // col index of atom
+
+  int swizzle_atom_row = origin_atom_row, swizzle_atom_col; // swizzled row index = original row index
+  // swizzled col index = swizzle_function(row index of atom, original col index)
+  if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_128B) { 
     swizzle_atom_col = (origin_atom_row % 8) ^ origin_atom_col;
   } else if constexpr (swizzle_mode == CU_TENSOR_MAP_SWIZZLE_64B) {
     swizzle_atom_col = (origin_atom_row % 4) ^ origin_atom_col;
@@ -243,10 +246,14 @@ __device__ __forceinline__ T load_smem_swizzle(const T* smem,
     swizzle_atom_col = origin_atom_col;
   }
 
-  // Access the swizzled memory location
-  return reinterpret_cast<const T*>(reinterpret_cast<const int4*>(smem) +
-                             swizzle_atom_row * NUM_ATOM_PER_UNIT +
-                             swizzle_atom_col)[offset_in_atom];
+  auto swizzled_ptr_to_atom = reinterpret_cast<const int4*>(smem)
+    + swizzle_atom_row * NUM_ATOM_PER_UNIT
+    + swizzle_atom_col;
+
+  // swizzled ptr to T
+  auto swizzled_ptr_to_t = reinterpret_cast<const T*>(swizzled_ptr_to_atom)[offset_in_atom];
+
+  return swizzled_ptr_to_t;
 }
 
 #endif  // __TMA_UTILS__
