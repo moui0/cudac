@@ -18,8 +18,8 @@ weightNameList = [
 ]
 # Dictionary for OPT-30B, 66B and 175B from 1-GPU to 4 GPU
 SplitKDict = {21504:5, 7168:7, 28672:7, 27648:2, 9216:6, 36864:3, 12288:9, 49152:9, 10752:5, 14336:7, 13824:4, 18432:3, 24576:9, 5376:10, 6912:8}
-THRESHOLD_SKIPPING_REPLACE = 0.5
-FAKE_SPARSITY = True
+THRESHOLD_SKIPPING_REPLACE = 0.45
+FAKE_SPARSITY = False
 REMOVE_ORGINAL_DENSE_WEIGHTS = False
 ###################################################################
 

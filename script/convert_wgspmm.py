@@ -37,10 +37,10 @@ weightNameList = [
 
 scalar_list = ["num_blocks", "compressed_len", "n_head", "n_reserve", "nnz_max", "rows", "split_k"]
 
-def matrix_preprocess(matrix_path: Path, m: int, k: int, lib_path: Path):
+def matrix_preprocess(matrix_path: Path, m: int, k: int, lib_path: Path, sparsity: float):
     matrix = np.fromfile(matrix_path, dtype=np.float16).reshape((m, k))
 
-    matrix *= np.random.binomial(size=matrix.shape, n=1, p=0.5)
+    matrix *= np.random.binomial(size=matrix.shape, n=1, p=(1-sparsity))
     real_sparsity = 1 - np.count_nonzero(matrix) / (m * k)
     print(f"{matrix_path} {m}x{k} {real_sparsity}")
 
@@ -56,6 +56,7 @@ def main(
     input_dir: Annotated[Path, typer.Option("--input", "-i")],
     lib_path: Annotated[Path, typer.Option("--library", "-l")],
     gpus: Annotated[int, typer.Option("--gpus", "-g")],
+    sparsity: Annotated[float, typer.Option("-s")],
 ):
     model_path = (input_dir / f"{gpus}-gpu").resolve()
 
@@ -90,12 +91,12 @@ def main(
                     matrix_path = model_path / weightNameList[k].format(j, i)
                     futs.append(
                         executor.submit(
-                            matrix_preprocess, matrix_path, M[k], K[k], lib_path
+                            matrix_preprocess, matrix_path, M[k], K[k], lib_path, sparsity
                         )
                     )
         wait(futs)
 
-    out_size_list = []
+    out_size_list = [[] for _ in range(gpus)]
 
     for i in range(gpus):
         for j in range(config.num_layer):
@@ -106,15 +107,15 @@ def main(
                 if os.path.exists(out_size_path):
                     out_size = np.fromfile(out_size_path, dtype=np.int32)
                     assert out_size.shape[0] == 7
-                    out_size_list.append(out_size)
+                    out_size_list[i].append(out_size)
                 else:
-                    out_size_list.append([0] * 7)
+                    out_size_list[i].append([0] * 7)
                     
     out_size_list = np.array(out_size_list)
 
     for i in range(gpus):
         for j in range(len(scalar_list)):
-            out_size_list[:,j].tofile(model_path / f"{scalar_list[j]}.{i}.bin")
+            out_size_list[i][:,j].tofile(model_path / f"{scalar_list[j]}.{i}.bin")
 
 if __name__ == "__main__":
     typer.run(main)
