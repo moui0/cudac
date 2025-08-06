@@ -1404,14 +1404,13 @@ public:
   BlockView(BlockView&&) = default;
   // BlockView& operator=(BlockView&&) = default;
 
-  void process(int n_head, int n_reserve) {
+  void process(int n_head, int n_reserve, std::vector<int>::iterator &csr_row_lens, int max_row_len) {
     process_csr();
     process_mma();
     process_residual();
-    process_reserve(n_head, n_reserve);
-    process_redundant();
+    process_reserve(n_head, n_reserve, csr_row_lens, max_row_len);
   }
-  void process_csr() {
+  void process_csr(bool reset = true) {
     for (int i = 0; i < rows(); i++) {
       for (int vec_start = 0; vec_start < cols(); vec_start += 8) {
         for (int j = 0, nnz = 0; j < 8; j++) {
@@ -1420,8 +1419,10 @@ public:
           if (fabs(val) > 1e-4 && ++nnz > 6) {
             auto matrix_col_idx = col_start + vec_start + j;
             col_val[i].push_back((matrix_col_idx << 16) | __half_as_ushort(__float2half(val)));
-            val = 0;
-            CHECK(fabs((*this)(i, vec_start + j)) < 1e-4); // TODO remove this
+            if (reset) {
+              val = 0;
+              CHECK(fabs((*this)(i, vec_start + j)) < 1e-4);
+            }
           }
         }
       }
@@ -1461,7 +1462,7 @@ public:
         spare_idx.push_back(i * cols() + j);
       }
     }
-    std::reverse(spare_idx.begin(), spare_idx.end());
+    // std::reverse(spare_idx.begin(), spare_idx.end());
   }
   void process_residual() {
     for (int i = 0; i < rows(); i++) {
@@ -1494,92 +1495,178 @@ public:
         redundant_idx.push_back(i * cols() + j);
       }
     }
-    std::reverse(redundant_idx.begin(), redundant_idx.end());
+    // std::reverse(redundant_idx.begin(), redundant_idx.end());
   }
-  void process_reserve(int n_head, int n_reserve) {
-    auto src_idx = [&]() {
-      auto row = spare_idx.back() / cols();
-      auto col = spare_idx.back() % cols();
+
+  struct ScheduleNode {
+    int origin_idx; // idx of nnz in dense block
+    int spare_idx; // idx of nnz to be scheduled
+    // int src_idx, dst_idx;
+    int src_off, dst_off;
+    bool dummy;
+  };
+  void process_reserve(int n_head, int n_reserve, std::vector<int>::iterator &csr_row_lens, int max_row_len) {
+    auto src_idx = [&](int i) {
+      auto row = spare_idx[i] / cols();
+      auto col = spare_idx[i] % cols();
       col = (col - 2) / 2 + (col % 2); // 4x+2, 4x+3 -> 2x, 2x+1
       return row * cols() / 2 + col;
     };
-    auto dst_idx = [&]() {
-      return redundant_to_residual_idx[redundant_idx.back()];
+    auto dst_idx = [&](int i) {
+      return redundant_to_residual_idx[redundant_idx[i]];
     };
-    auto move = [&]() {
-      auto idx = spare_to_value_idx[spare_idx.back()];
-      auto i = idx / (cols() / 2);
-      auto j = idx % (cols() / 2);
-      auto row = redundant_idx.back() / cols();
-      auto col = redundant_idx.back() % cols();
-      CHECK(fabs(values[i][j]) < 1e-4);
-      CHECK(fabs((*this)(row, col)) > 1e-4);
-      CHECK(redundant_to_residual_idx.count(redundant_idx.back()));
-      values[i][j] = (*this)(row, col);
-      spare_idx.pop_back();
-      redundant_idx.pop_back();
-    };
-    auto offset = [&](uint32_t prev, uint32_t next, uint32_t elem_per_row) {
-      return next - prev;
-    };
-    auto next = [&](uint32_t prev, uint32_t offset, uint32_t elem_per_row) {
-      return prev + offset;
-    };
-
-    CHECK(n_reserve >= 1);
-    reserve.resize(n_head);
-    for (int i = 0; i < n_head; i++) {
-      reserve[i].resize(n_reserve, 0);
-      if (redundant_idx.empty() || spare_idx.empty()) {
-        continue;
-      }
-
-      auto last_src = src_idx();
-      auto last_dst = dst_idx();
-      CHECK(last_src < rows() * cols() / 2 && last_dst < rows() * cols() / 4);
-      reserve[i][0] = (last_src << 16) | (1 << 15) | last_dst;
-      move();
-
-      for (int j = 1 * 4; j < n_reserve * 4; j++) {
-        if (redundant_idx.empty() || spare_idx.empty()) {
-          break;
-        }
-
-        auto src = src_idx();
-        auto dst = dst_idx();
-        auto src_offset = offset(last_src, src, cols() / 2);
-        auto dst_offset = offset(last_dst, dst, cols() / 4);
-
-        if (src_offset < 16 && dst_offset < 8) {
-          reserve[i][j / 4] |= ((src_offset << 4) | (1 << 3) | dst_offset) << 8 * (j % 4);
-          move();
-        } else {
-          if (src_offset >= 16) {
-            src_offset = 15;
-            src = next(last_src, src_offset, cols() / 2);
-            CHECK(offset(last_src, src, cols() / 2) == src_offset);
-          }
-          if (dst_offset >= 8) {
-            dst_offset = 7;
-            dst = next(last_dst, dst_offset, cols() / 4);
-            CHECK(offset(last_dst, dst, cols() / 4) == dst_offset);
-          }
-          reserve[i][j / 4] |= ((src_offset << 4) | (0 << 3) | dst_offset) << 8 * (j % 4);
-        }
-
-        last_src = src;
-        last_dst = dst;
-      }
-    }
-  }
-  void process_redundant() {
-    while (!redundant_idx.empty()) {
-      auto row = redundant_idx.back() / cols();
-      auto col = redundant_idx.back() % cols();
+    auto to_csr = [&](int idx) {
+      auto row = idx / cols();
+      auto col = idx % cols();
       CHECK(fabs((*this)(row, col)) > 1e-4); // TODO remove this
       // It is not necessary to reset `residual_metas`
       col_val[row].push_back(((col_start + col) << 16) | __half_as_ushort(__float2half((*this)(row, col))));
-      redundant_idx.pop_back();
+
+    };
+    reserve.resize(n_head);
+    for (int k = 0; k < n_head; k++) reserve[k].resize(n_reserve, 0);
+
+    {
+      // put `num_redundant_to_csr` nnz to csr in advance
+      int num_redundant_to_csr = redundant_idx.size() - spare_idx.size();
+      if (num_redundant_to_csr > 0) {
+        for (int i = 0; i < redundant_idx.size(); i++) {
+          int row = redundant_idx[i] / cols();
+          if (csr_row_lens[row] < max_row_len) {
+            to_csr(redundant_idx[i]);
+            redundant_idx[i] = -1; // mark as deleted from `redundant_idx`
+            csr_row_lens[row]++;
+            if (--num_redundant_to_csr == 0) {
+              break;
+            }
+          }
+        }
+        // delete nnz from `redundant_idx`
+        int l = 0;
+        for (int r = 0; r < redundant_idx.size(); r++) {
+          if (redundant_idx[r] == -1) continue;
+          redundant_idx[l++] = redundant_idx[r];
+        }
+        redundant_idx.erase(redundant_idx.begin() + l, redundant_idx.end());
+      }
+    }
+
+    // connectgg all redundant nnz into a chain by offset
+    std::vector<ScheduleNode> chain;
+    int last_src_idx = 0;
+    int last_dst_idx = 0;
+    int i = 0;
+    while (i < redundant_idx.size() && i < spare_idx.size()) {
+      int _src_idx = src_idx(i);
+      int _dst_idx = dst_idx(i);
+
+      int origin_idx = redundant_idx[i];
+      int _spare_idx = spare_idx[i];
+      int src_off = _src_idx - last_src_idx;
+      int dst_off = _dst_idx - last_dst_idx;
+      bool dummy = false;
+      if (i == 0 || src_off < 16 && dst_off < 8) {
+        i++;
+      } else {
+        src_off = std::min(src_off, 15);
+        dst_off = std::min(dst_off, 7);
+        origin_idx = 0;
+        _spare_idx = 0;
+        dummy = true;
+      }
+
+      last_src_idx += src_off;
+      last_dst_idx += dst_off;
+
+      chain.push_back(ScheduleNode{
+        origin_idx,
+        _spare_idx,
+        src_off,
+        dst_off,
+        dummy,
+      });
+    }
+
+    // put adjancent nnz to csr in advance
+    const int max_num_nodes = n_head + n_head * (n_reserve - 1) * 4;
+    int num_nodes_to_csr = chain.size() - max_num_nodes;
+    if (num_nodes_to_csr > 0) {
+      for (int j = 1; j < chain.size() - 1; j++) {
+        if (chain[j].dummy) continue;
+        int src_offset = chain[j].src_off + chain[j + 1].src_off;
+        int dst_offset = chain[j].dst_off + chain[j + 1].dst_off;
+        int row = chain[j].origin_idx / cols();
+        if (src_offset < 16 && dst_offset < 8 && csr_row_lens[row] < max_row_len) {
+          chain[j + 1].src_off = src_offset;
+          chain[j + 1].dst_off = dst_offset;
+
+          to_csr(chain[j].origin_idx);
+          chain[j].origin_idx = -1; // mark node as deleted from chain
+          csr_row_lens[row]++;
+
+          if (--num_nodes_to_csr == 0) {
+            break;
+          }
+        }
+      }
+
+      // delete node from chain
+      int l = 0;
+      for (int r = 0; r < chain.size(); r++) {
+        if (chain[r].origin_idx == -1) {
+          continue;
+        }
+        chain[l++] = chain[r];
+      }
+      chain.erase(chain.begin() + l, chain.end());
+    }
+
+    auto schedule = [&](const ScheduleNode& node) {
+      int idx = spare_to_value_idx[node.spare_idx];
+      int i = idx / (cols() / 2);
+      int j = idx % (cols() / 2);
+      int row = node.origin_idx / cols();
+      int col = node.origin_idx % cols();
+      CHECK(fabs(values[i][j]) < 1e-4);
+      CHECK(fabs((*this)(row, col)) > 1e-4);
+      CHECK(redundant_to_residual_idx.count(redundant_idx.back()));
+      values[i][j] = (*this)(row, col);;
+    };
+    
+    {
+      // split single chain into `n_head` chains
+      const int num_nodes_per_chain = max_num_nodes / n_head;
+      int src_idx = 0, dst_idx = 0;
+      for (int j = 0; j < chain.size() && j < max_num_nodes; j++) {
+        src_idx += chain[j].src_off;
+        dst_idx += chain[j].dst_off;
+
+        if (!chain[j].dummy) {
+          schedule(chain[j]);
+        }
+
+        if (j % num_nodes_per_chain == 0) {
+          // head node
+          reserve[j / num_nodes_per_chain][0] = (src_idx << 16) | ((!chain[j].dummy) << 15) | dst_idx;
+        } else {
+          // subsequent node
+          int reserve_idx = (j % num_nodes_per_chain - 1) / 4;
+          int reserve_offset = (j % num_nodes_per_chain - 1) % 4 * 8;
+          reserve[j / num_nodes_per_chain][reserve_idx] |= ((chain[j].src_off << 4) | ((!chain[i].dummy) << 3) | (chain[i].dst_off)) << reserve_offset;
+        }
+      }
+    }
+
+    // put remaining node of chain to csr
+    if (max_num_nodes < chain.size()) printf("nodes in chain: %d\n", int(chain.size()) - max_num_nodes);
+    for (int j = max_num_nodes; j < chain.size(); j++) {
+      to_csr(chain[j].origin_idx);
+    }
+
+    // put remaining unprocessed nnz to csr
+    if (i < redundant_idx.size()) printf("unreserved nnz in chain: %d\n", redundant_idx.size() - i);
+    while (i < redundant_idx.size()) {
+      to_csr(redundant_idx[i++]);
     }
   }
 
@@ -1610,6 +1697,33 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
     return std::move(dense);
   };
 
+  // length of each row of csr
+  auto csr_row_lens = [&]() {
+    std::vector<int> row_lens(Rows(), 0);
+
+    for (int row_block_start = 0; row_block_start < rows_; row_block_start += block_m) {
+      auto dense = to_dense(row_block_start, block_m);
+
+      std::vector<BlockView> blocks;
+      for (int col_block_start = 0; col_block_start < columns_; col_block_start += block_k) {
+        auto blk = BlockView(dense, 0, block_m, col_block_start, col_block_start + block_k);
+        blk.process_csr(false);
+        blocks.push_back(std::move(blk));
+      }
+
+      for(int i = 0; i < block_m; i++) {
+        for (auto &blk: blocks) {
+          row_lens[row_block_start + i] += blk.col_val[i].size();
+        }
+      }
+    }
+
+    return row_lens;
+  };
+
+  auto row_lens = csr_row_lens();
+  int max_row_len = std::max(Columns() / block_k, *std::max_element(row_lens.begin(), row_lens.end()));
+
   compressed_len = rows_ * columns_ / 2;
   num_blocks = (rows_ / block_m) * (columns_ / block_k);
   nnz_max = 0;
@@ -1623,11 +1737,12 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
   std::vector<std::vector<uint32_t>> _col_val(rows_);
   for (int row_block_start = 0; row_block_start < rows_; row_block_start += block_m) {
     auto dense = to_dense(row_block_start, block_m);
+    std::vector<int>::iterator _csr_row_lens = row_lens.begin() + row_block_start;
 
     std::vector<BlockView> blocks;
     for (int col_block_start = 0; col_block_start < columns_; col_block_start += block_k) {
       auto blk = BlockView(dense, 0, block_m, col_block_start, col_block_start + block_k);
-      blk.process(n_head, n_reserve);
+      blk.process(n_head, n_reserve, _csr_row_lens, max_row_len);
       blocks.push_back(std::move(blk));
     }
 
@@ -1669,12 +1784,15 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
         __col_val.insert(__col_val.end(), blk.col_val[i].begin(), blk.col_val[i].end());
       }
       nnz_max = max(nnz_max, int(__col_val.size()));
+      // printf("%d\n", __col_val.size());
     }
   }
 
   // auto align = columns_ / block_k;
   // nnz_max = (nnz_max + align - 1) / align * align;
-  nnz_max = max(nnz_max, columns_ / block_k + 1); // TODO fixme
+  // FIXME nnz_max == 0
+  nnz_max = max(nnz_max, columns_ / block_k);
+  
 
   // transpose and copy `col_val`
   col_val = new uint32_t[nnz_max * rows_];

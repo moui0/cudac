@@ -435,11 +435,13 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           uint16_t dst_offset = zone & 0x7fff;
           if (zone) {
             if (warp_idx % 2 == 0) {
-              auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
-                  _smem_a, src_offset);
-              *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
-                  _smem_residual_a, dst_offset) = *ptr;
-              *ptr = 0;
+              if ((zone >> 15) & 1) {
+                auto ptr = smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_128B>(
+                    _smem_a, src_offset);
+                *smem_ptr_swizzle<half, CU_TENSOR_MAP_SWIZZLE_64B>(
+                    _smem_residual_a, dst_offset) = *ptr;
+                *ptr = 0;
+              }
 
               for (int i = 1; i < Config::kNumReserve; i++) {
                 uint32_t zone = _reserve[i];
