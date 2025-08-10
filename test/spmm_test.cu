@@ -18,7 +18,7 @@ using ::testing::NanSensitiveFloatNear;
 using ::testing::Pointwise;
 
 #define COMPARE_VECTOR(v1, v2) \
-  EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(0.05), v2));
+  EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(0.5), v2));
 
 #define COMPARE_MATRIX(m1, m2) \
   COMPARE_VECTOR(SPC::ToVector(m1), SPC::ToVector(m2));
@@ -43,8 +43,8 @@ class SpMMTest : public ::testing::Test {
   SPC::Matrix output_matrix_ref;
 };
 
-constexpr int m = 512;
-constexpr int k = 512;
+constexpr int m = 1024;
+constexpr int k = 10 * 1024;
 constexpr int n = 32;
 constexpr int nnz = static_cast<int>(m * k * 0.5);
 

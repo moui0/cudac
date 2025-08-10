@@ -1630,7 +1630,7 @@ public:
       CHECK(fabs(values[i][j]) < 1e-4);
       CHECK(fabs((*this)(row, col)) > 1e-4);
       CHECK(redundant_to_residual_idx.count(redundant_idx.back()));
-      values[i][j] = (*this)(row, col);;
+      values[i][j] = (*this)(row, col);
     };
     
     {
@@ -1650,9 +1650,9 @@ public:
           reserve[j / num_nodes_per_chain][0] = (src_idx << 16) | ((!chain[j].dummy) << 15) | dst_idx;
         } else {
           // subsequent node
-          int reserve_idx = (j % num_nodes_per_chain - 1) / 4;
+          int reserve_idx = (j % num_nodes_per_chain - 1) / 4 + 1;
           int reserve_offset = (j % num_nodes_per_chain - 1) % 4 * 8;
-          reserve[j / num_nodes_per_chain][reserve_idx] |= ((chain[j].src_off << 4) | ((!chain[i].dummy) << 3) | (chain[i].dst_off)) << reserve_offset;
+          reserve[j / num_nodes_per_chain][reserve_idx] |= ((chain[j].src_off << 4) | ((!chain[j].dummy) << 3) | (chain[j].dst_off)) << reserve_offset;
         }
       }
     }
