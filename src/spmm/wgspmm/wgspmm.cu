@@ -192,13 +192,13 @@ void wgspmm(int m, int n, int k, half* zero, uint32_t* metas, half* values,
     }
     // opt-66B 2GPUs
     else if (m == 27648 / 2 && k == 9216) {
-      return wgspmm<WGSpMMConfig<27648 / 2, 16, 9216, 16, 2, 1, 2, 4, 1>>(
+      return wgspmm<WGSpMMConfig<27648 / 2, 16, 9216, 16, 2, 1, 2, 4, 2>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     } else if (m == 9216 && k == 9216 / 2) {
       return wgspmm<WGSpMMConfig<9216, 16, 9216 / 2, 16, 2, 1, 2, 4, 3>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     } else if (m == 36864 / 2 && k == 9216) {
-      return wgspmm<WGSpMMConfig<36864 / 2, 16, 9216, 16, 2, 1, 2, 4, 4>>(
+      return wgspmm<WGSpMMConfig<36864 / 2, 16, 9216, 16, 2, 1, 2, 4, 9>>(
           zero, metas, values, reserve, residual_metas, nnz_max, col_val, dense, output, reduction_workspace);
     } else if (m == 9216 && k == 36864 / 2) {
       return wgspmm<WGSpMMConfig<9216, 16, 36864 / 2, 16, 2, 1, 2, 4, 7>>(
