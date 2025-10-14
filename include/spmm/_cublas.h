@@ -34,6 +34,26 @@ class SpMMCuBLAS {
     CUDA_CALL(cudaDeviceSynchronize());
   }
 
+  SpMMCuBLAS(SPC::Matrix& dense1_matrix, SPC::Matrix& dense2_matrix,
+             SPC::Matrix& output_matrix) {
+    m = output_matrix.Rows();
+    n = output_matrix.Columns();
+    k = dense1_matrix.Columns();
+
+    dense2_matrix.Transpose();
+    output_matrix.Transpose();
+
+    sparse_matrix_gpu = new SPC::CudaMatrix<half>(dense1_matrix);
+    dense_matrix_gpu = new SPC::CudaMatrix<half>(dense2_matrix);
+    output_matrix_gpu = new SPC::CudaMatrix<half>(output_matrix);
+
+    CUBLAS_CALL(cublasCreate_v2(&handle));
+    CUBLAS_CALL(cublasSetStream_v2(handle, 0));
+    CUBLAS_CALL(cublasSetMathMode(handle, CUBLAS_DEFAULT_MATH));
+    CUDA_CALL(cudaDeviceSynchronize());
+  }
+
+
   ~SpMMCuBLAS() {
     delete sparse_matrix_gpu;
     delete dense_matrix_gpu;

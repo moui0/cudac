@@ -16,10 +16,10 @@ CPMAddPackage("gh:google/glog@0.7.1")
 CPMAddPackage("gh:google/googletest@1.15.2")
 set(BENCHMARK_ENABLE_TESTING OFF)
 CPMAddPackage("gh:google/benchmark@1.9.1")
-set(CUTLASS_NVCC_ARCHS 90)
+set(CUTLASS_NVCC_ARCHS 120)
 CPMAddPackage("gh:NVIDIA/cutlass@3.8.0")
 
-set(CMAKE_CUDA_ARCHITECTURES 90)
+set(CMAKE_CUDA_ARCHITECTURES 120)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # prevent nvcc --options-file
 set(CMAKE_CUDA_USE_RESPONSE_FILE_FOR_INCLUDES OFF)

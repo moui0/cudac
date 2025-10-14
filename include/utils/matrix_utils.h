@@ -87,7 +87,7 @@ public:
    * @param rows The number of rows in the matrix.
    * @param columns The number of columns in the matrix.
    * @param nonzeros The number of nonzero values in the matrix.
-   * @param weight_distribution The distribution of non-zero weights
+   * @param weight_distrribution ibution The distof non-zero weights
    * across the rows of the matrix.
    * @param row_swizzle The type of row swizzle to apply. Defaults to
    * IDENTITY.

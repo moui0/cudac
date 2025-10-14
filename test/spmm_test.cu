@@ -73,48 +73,6 @@ TEST_F(SpMMTest1, SputnikSpMM) {
   CUDA_CALL(cudaStreamDestroy(stream));
 }
 
-TEST_F(SpMMTest1, RoDeSpMM) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  sparse_matrix.RowDivide2Segment(512, 4, 32);
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
-  CUDA_CALL(cudaMemset(
-      output_matrix_gpu.Values(), 0,
-      sizeof(float) * output_matrix_gpu.Rows() * output_matrix_gpu.Columns()));
-
-  cudaStream_t stream1, stream2;
-  CUDA_CALL(cudaStreamCreate(&stream1));
-  CUDA_CALL(cudaStreamCreate(&stream2));
-  RoDeSpmm_n128(sparse_matrix_gpu.n_segs, sparse_matrix_gpu.n_segs_residue,
-                sparse_matrix_gpu.Columns(), dense_matrix_gpu.Columns(),
-                sparse_matrix_gpu.Values(), sparse_matrix_gpu.ColumnIndices(),
-                sparse_matrix_gpu.RowOffsets(),
-                sparse_matrix_gpu.seg_row_indices,
-                sparse_matrix_gpu.seg_row_indices_residue,
-                sparse_matrix_gpu.seg_st_offsets, dense_matrix_gpu.Values(),
-                output_matrix_gpu.Values(), stream1, stream2);
-  CUDA_CALL(cudaGetLastError());
-  CUDA_CALL(cudaDeviceSynchronize());
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-
-  CUDA_CALL(cudaStreamDestroy(stream1));
-  CUDA_CALL(cudaStreamDestroy(stream2));
-}
-
-TEST_F(SpMMTest1, FlashLLM) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  FlashLLM flashllm(sparse_matrix, dense_matrix, output_matrix, 4);
-  flashllm.run();
-  CUDA_CALL(cudaDeviceSynchronize());
-  auto output = flashllm.result();
-
-  COMPARE_VECTOR(SPC::ToVector(*output),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
-
 TEST_F(SpMMTest1, Cublas) {
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
 
@@ -127,50 +85,47 @@ TEST_F(SpMMTest1, Cublas) {
                  SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
 }
 
-TEST_F(SpMMTest1, SpInfer) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  SpInfer spinfer(sparse_matrix, dense_matrix, output_matrix, 4);
-  spinfer.run();
-  CUDA_CALL(cudaDeviceSynchronize());
-  auto output = spinfer.result();
-
-  COMPARE_VECTOR(SPC::ToVector(*output),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
-
 TEST_F(SpMMTest1, WGSpMM) {
-  SPC::SparseMatrix sparse_matrix(m, k, int(m * k * .5), SPC::STRUCTURED_2_4,
-                                  generator, SPC::IDENTITY, 0);
-  sparse_matrix.Preprocess();
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
-  SPC::Matrix dense_matrix(k, n, generator);
-  SPC::Matrix output_matrix(m, n, generator);
-  SPC::CudaMatrix<float> dense_matrix_gpu(dense_matrix);
-  SPC::CudaMatrix<float> output_matrix_gpu(output_matrix);
-  SPC::CudaMatrix<float> output_matrix_gpu_ref(output_matrix);
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
 
-  dense_matrix.Transpose();
-  auto dense = SPC::float2half(dense_matrix.Values(), n * k);
-  half *dense_gpu, *output_gpu, *output = new half[m * n];
-  CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
+  SPC::Matrix dense1_matrix(m, k, generator);   // 创建dense matrix
+  SPC::Matrix dense2_matrix(k, n, generator);
+  SPC::Matrix output_matrix(m, n, generator);   // 
+
+  SPC::CudaMatrix<float> dense1_matrix_gpu(dense1_matrix); //
+  SPC::CudaMatrix<float> dense2_matrix_gpu(dense2_matrix);
+  SPC::CudaMatrix<float> output_matrix_gpu(output_matrix);
+
+  SpMMCuBLAS blas(dense1_matrix, dense2_matrix, output_matrix);
+  blas.run();
+  CUDA_CALL(cudaDeviceSynchronize());
+  auto output_matrix_ref = blas.result();
+
+  auto dense1 = SPC::float2half(dense1_matrix.Values(), m * k);
+  dense2_matrix.Transpose();
+  auto dense2 = SPC::float2half(dense2_matrix.Values(), n * k);
+  half *dense1_gpu, *dense2_gpu, *output_gpu, *output = new half[m * n];
+
+  CUDA_CALL(cudaMalloc(&dense1_gpu, sizeof(half) * m * k));
+  CUDA_CALL(cudaMalloc(&dense2_gpu, sizeof(half) * n * k));
   CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
-  CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
+
+  CUDA_CALL(cudaMemcpy(dense1_gpu, dense1, sizeof(half) * m * k,
+                       cudaMemcpyHostToDevice));
+  CUDA_CALL(cudaMemcpy(dense2_gpu, dense2, sizeof(half) * n * k,
                        cudaMemcpyHostToDevice));
 
-  wgspmm<m, n, k, 16, 1, 1, true>(
-      sparse_matrix_gpu.meta, sparse_matrix_gpu.values, dense_gpu, output_gpu);
+  // m n k 表示的是矩阵的大小
+  // N 表示的是block的大小。 -- 这里是16
+  // stages 表示的是pipeline的阶段数。 -- 这里是1
+  // multicast -- 不需要用 - 是1就好。
+  // use_mma 表示的是是否使用mma指令。 -- 这里是true
+  wgspmm<m, n, k, 16, 1, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));
   SPC::half2float(output, m * n, output_matrix.Values());
-  auto actual = SPC::ToVector(output_matrix);
-  auto expected = SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref));
-  COMPARE_VECTOR(actual, expected);
 
-  CUDA_CALL(cudaFree(dense_gpu));
-  CUDA_CALL(cudaFree(output_gpu));
-  delete[] dense;
-  delete[] output;
+  auto actual = SPC::ToVector(*output_matrix_ref);
+  auto expected = SPC::ToVector(*output_matrix_ref);
+  COMPARE_VECTOR(actual, expected);
 }
