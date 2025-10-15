@@ -45,33 +45,14 @@ class SpMMTest : public ::testing::Test {
   SPC::CudaMatrix<float> output_matrix_gpu_ref;
 };
 
-constexpr int m = 64;
+constexpr int m = 32;
 constexpr int k = 128;
-constexpr int n = 16;
-constexpr int nnz = static_cast<int>(m * k * 0.25);
+constexpr int n = 32;
+constexpr int nnz = static_cast<int>(m * k * 0.5);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 
 #define COMPARE_VECTOR(v1, v2) \
   EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(0.2), v2));
-
-TEST_F(SpMMTest1, SputnikSpMM) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  cudaStream_t stream;
-  CUDA_CALL(cudaStreamCreate(&stream));
-  CUDA_CALL(SPC::SputnikSpmm(
-      sparse_matrix_gpu.Rows(), sparse_matrix_gpu.Columns(),
-      dense_matrix_gpu.Columns(), sparse_matrix_gpu.Nonzeros(),
-      sparse_matrix_gpu.RowIndices(), sparse_matrix_gpu.Values(),
-      sparse_matrix_gpu.RowOffsets(), sparse_matrix_gpu.ColumnIndices(),
-      dense_matrix_gpu.Values(), output_matrix_gpu.Values(), stream));
-  CUDA_CALL(cudaDeviceSynchronize());
-
-  COMPARE_VECTOR(SPC::ToVector(SPC::Matrix(output_matrix_gpu)),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-
-  CUDA_CALL(cudaStreamDestroy(stream));
-}
 
 TEST_F(SpMMTest1, Cublas) {
   spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
@@ -115,17 +96,17 @@ TEST_F(SpMMTest1, WGSpMM) {
                        cudaMemcpyHostToDevice));
 
   // m n k 表示的是矩阵的大小
-  // N 表示的是block的大小。 -- 这里是16
+  // N 表示的是block的大小。 -- 这里是32
   // stages 表示的是pipeline的阶段数。 -- 这里是1
   // multicast -- 不需要用 - 是1就好。
   // use_mma 表示的是是否使用mma指令。 -- 这里是true
-  wgspmm<m, n, k, 16, 1, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
+  wgspmm<m, n, k, 32, 1, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
                        cudaMemcpyDeviceToHost));
   SPC::half2float(output, m * n, output_matrix.Values());
 
-  auto actual = SPC::ToVector(*output_matrix_ref);
+  auto actual = SPC::ToVector(output_matrix);
   auto expected = SPC::ToVector(*output_matrix_ref);
   COMPARE_VECTOR(actual, expected);
 }
