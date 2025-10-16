@@ -8,6 +8,7 @@
 #include <driver_types.h>
 #include <cstdint>
 #include <cute/arch/copy_sm75.hpp>
+#include <cute/arch/copy_sm100.hpp>
 #include <cute/arch/copy_sm90_desc.hpp>
 #include <cute/numeric/arithmetic_tuple.hpp>
 #include <cute/numeric/numeric_types.hpp>
@@ -164,10 +165,8 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
   };
 
   // Block scheduler
-  uint32_t m_block_idx = blockIdx.x, n_block_idx = blockIdx.y;  // 1
-  auto scheduler = Scheduler<Config::SHAPE_M, Config::BLOCK_M, Config::BLOCK_N,
-                             Config::kNumTMAMulticast>(Config::SHAPE_N);
-  scheduler.get_swizzled_block_idx(m_block_idx, n_block_idx);
+  uint32_t m_block_idx = blockIdx.x, n_block_idx = blockIdx.y;
+
 
   if (threadIdx.x >= Config::kNumComputeThreads) {
     // TMA warpgroup
@@ -196,10 +195,6 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
               smem_b[s], k_block_idx * Config::BLOCK_K,
               n_block_idx * Config::BLOCK_N);
-          // tma_copy<Config::kNumTMAMulticast>(
-          //     &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
-          //     smem_b2[s], k_block_idx * Config::BLOCK_K + Config::BLOCK_K_HALF,
-          //     n_block_idx * Config::BLOCK_N);
 
           full_barrier.arrive_and_expect_tx(Config::SMEM_A_SIZE_PER_STAGE +
                                             Config::SMEM_B_SIZE_PER_STAGE);
@@ -221,7 +216,8 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
         }
       }
     }
-  } else {
+  }
+  else {
     // NOTES: use `__shfl_sync` to encourage NVCC to use unified registers
     const auto math_wg_idx =
         __shfl_sync(0xffffffff, threadIdx.x / Config::kNumComputeThreads, 0);
@@ -249,9 +245,6 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
       static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
 
-      // constexpr int NUM_MMA = Config::BLOCK_K / Config::MMA_K;
-      // constexpr int NUM_MMA_HALF = NUM_MMA / 2;
-
 #pragma unroll
       for (int s = 0; s < kNumInnerStages; s++) {
         full_barriers[s]->wait(k_iter & 1);
@@ -269,9 +262,12 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
                 int m_base = warp_m * 16; 
                 int k_base = iter_k * 16; 
 
+                // auto smem_a_ptr =
+                //     smem_a[s] + (m_base + group_id) * Config::BLOCK_K +
+                //     (k_base + threadID_in_group * 2); 
+                
                 auto smem_a_ptr =
-                    smem_a[s] + (m_base + group_id) * Config::BLOCK_K +
-                    (k_base + threadID_in_group * 2); 
+                    smem_a[s] + (m_base + group_id) * Config::BLOCK_K + k_base; 
                 
                 cute::SM75_U32x4_LDSM_N::copy(
                     reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a10,
@@ -284,9 +280,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
                 int threadID_in_group = lane_idx % 4;  
                 int n_base = iter_n * 8; 
                 int k_base = iter_k * 16; 
-
-                auto smem_b_ptr = smem_b[s] + (k_base + group_id) * Config::BLOCK_K + (n_base + 2 * threadID_in_group);
-
+                // 32 * 64 
+                // auto smem_b_ptr = smem_b[s] + (k_base + group_id) * Config::BLOCK_N + (n_base + 2 * threadID_in_group);
+                auto smem_b_ptr = smem_b[s] + (k_base + group_id) * Config::BLOCK_N + n_base; 
                 cute::SM75_U32x2_LDSM_N::copy(
                       reinterpret_cast<cute::uint64_t&>(*smem_b_ptr), b0, b1);
               }
@@ -315,16 +311,34 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
     });
 
 #pragma unroll
-    for (auto i = 0; i < Config::kNumAccum / 4; ++i) {
+    for (auto i = 0; i < Config::kNumAccum / 2; ++i) {
       int group_id = lane_idx >> 2;       
       int threadID_in_group = lane_idx % 4;  
       int m_base = warp_idx * 16;
-      int n_base = i * 8;
-      SM90_U32x2_STSM_N<half2>::copy(
-          half2(accum[i * 4 + 0], accum[i * 4 + 1]),
-          half2(accum[i * 4 + 2], accum[i * 4 + 3]),
-          smem_d + (m_base + group_id) * Config::BLOCK_N + n_base +
-              2*threadID_in_group);
+      int n_base = i * 16;
+      // SM90_U32x2_STSM_N<half2>::copy(
+      //     half2(accum[i * 4 + 0], accum[i * 4 + 1]),
+      //     half2(accum[i * 4 + 2], accum[i * 4 + 3]),
+      //     smem_d + (m_base + group_id) * Config::BLOCK_N + n_base +
+      //         2 * threadID_in_group);
+      // SM90_U32x2_STSM_N<half2>::copy(
+      //     half2(accum[i * 4 + 0], accum[i * 4 + 1]),
+      //     half2(accum[i * 4 + 2], accum[i * 4 + 3]),
+      //     smem_d + (m_base + group_id) * Config::BLOCK_N + n_base);
+      // const uint32_t val1 = *reinterpret_cast<uint32_t*>(&half2(accum[i * 4 + 0], accum[i * 4 + 1]));
+      // const uint32_t val2 = *reinterpret_cast<uint32_t*>(&half2(accum[i * 4 + 2], accum[i * 4 + 3]));
+      // auto smem_d_ptr = smem_d + (m_base + group_id) * Config::BLOCK_N + n_base;
+      // cute::SM90_U32x2_STSM_N::copy(val1, val2,
+      //                               reinterpret_cast<cute::uint64_t&>(*smem_d_ptr));
+      // half2 v0 = __halves2half2(accum[i*4+0], accum[i*4+1]);
+      // half2 v1 = __halves2half2(accum[i*4+2], accum[i*4+3]);
+      half2 v0 = half2(accum[i * 4 + 0], accum[i * 4 + 1]);
+      half2 v1 = half2(accum[i * 4 + 2], accum[i * 4 + 3]);
+      const uint32_t val1 = reinterpret_cast<uint32_t&>(v0);
+      const uint32_t val2 = reinterpret_cast<uint32_t&>(v1);
+
+      auto smem_d_ptr = smem_d + (m_base + group_id) * Config::BLOCK_N + n_base;
+      cute::SM90_U32x4_STSM_N::copy(val1, val2, val1, val2, reinterpret_cast<cute::uint128_t&>(*smem_d_ptr));
     }
 
     cute::tma_store_fence();
