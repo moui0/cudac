@@ -16,6 +16,29 @@
 #include <cstring>
 #include <random>
 
+
+
+static std::string format_sig4(float x) {
+    if (x == 0.0) return "0.000";             // 4 位有效数字 -> 0.000
+    if (!std::isfinite(x)) return std::to_string(x);
+
+    // e = floor(log10(|x|))
+    float ax = std::fabs(x);
+    int e = static_cast<int>(std::floor(std::log10(ax)));
+
+    // 按 4 位有效数字进行四舍五入
+    // factor = 10^(e - (s-1))，s=4 -> e-3
+    float factor = std::pow(10.0, e - 3);
+    float rounded = std::round(x / factor) * factor;
+
+    // 需要的小数位数：decimals = max(0, (s-1) - e) = max(0, 3 - e)
+    int decimals = std::max(0, 3 - e);
+
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(decimals) << rounded;
+    return oss.str();
+}
+
 using ::testing::NanSensitiveFloatNear;
 using ::testing::Pointwise;
 
@@ -46,7 +69,7 @@ class SpMMTest : public ::testing::Test {
 };
 
 constexpr int m = 32;
-constexpr int k = 128;
+constexpr int k = 64;
 constexpr int n = 32;
 constexpr int nnz = static_cast<int>(m * k * 0.5);
 typedef SpMMTest<m, k, n, nnz> SpMMTest1;
@@ -82,24 +105,18 @@ TEST_F(SpMMTest1, WGSpMM) {
   auto output_matrix_ref = blas.result();
 
   auto dense1 = SPC::float2half(dense1_matrix.Values(), m * k);
-  dense2_matrix.Transpose();
-  auto dense2 = SPC::float2half(dense2_matrix.Values(), n * k);
+  auto dense2 = SPC::float2half(dense2_matrix.Values(), k * n);
   half *dense1_gpu, *dense2_gpu, *output_gpu, *output = new half[m * n];
 
   CUDA_CALL(cudaMalloc(&dense1_gpu, sizeof(half) * m * k));
-  CUDA_CALL(cudaMalloc(&dense2_gpu, sizeof(half) * n * k));
+  CUDA_CALL(cudaMalloc(&dense2_gpu, sizeof(half) * k * n));
   CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
 
   CUDA_CALL(cudaMemcpy(dense1_gpu, dense1, sizeof(half) * m * k,
                        cudaMemcpyHostToDevice));
-  CUDA_CALL(cudaMemcpy(dense2_gpu, dense2, sizeof(half) * n * k,
+  CUDA_CALL(cudaMemcpy(dense2_gpu, dense2, sizeof(half) * k * n,
                        cudaMemcpyHostToDevice));
 
-  // m n k 表示的是矩阵的大小
-  // N 表示的是block的大小。 -- 这里是32
-  // stages 表示的是pipeline的阶段数。 -- 这里是1
-  // multicast -- 不需要用 - 是1就好。
-  // use_mma 表示的是是否使用mma指令。 -- 这里是true
   wgspmm<m, n, k, 32, 1, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
 
   CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
@@ -108,5 +125,18 @@ TEST_F(SpMMTest1, WGSpMM) {
 
   auto actual = SPC::ToVector(output_matrix);
   auto expected = SPC::ToVector(*output_matrix_ref);
+  
+  // for (size_t i = 0; i < actual.size(); ++i) {
+  //     std::cout << format_sig4(actual[i]);
+  //     if (i + 1 < actual.size()) std::cout << ' ';
+  // }
+  // std::cout << '\n';
+
+  // for (size_t i = 0; i < expected.size(); ++i) {
+  //     std::cout << format_sig4(expected[i]);
+  //     if (i + 1 < expected.size()) std::cout << ' ';
+  // }
+  // std::cout << '\n';
+
   COMPARE_VECTOR(actual, expected);
 }

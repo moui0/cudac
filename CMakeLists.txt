@@ -17,7 +17,7 @@ CPMAddPackage("gh:google/googletest@1.15.2")
 set(BENCHMARK_ENABLE_TESTING OFF)
 CPMAddPackage("gh:google/benchmark@1.9.1")
 set(CUTLASS_NVCC_ARCHS 90)
-CPMAddPackage("gh:NVIDIA/cutlass@3.9.0")
+CPMAddPackage("gh:NVIDIA/cutlass@3.8.0")
 
 set(CMAKE_CUDA_ARCHITECTURES 90)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
