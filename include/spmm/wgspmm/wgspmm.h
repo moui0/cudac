@@ -25,7 +25,7 @@ struct WGSpMMConfig {
   static constexpr uint32_t SHAPE_K = k;
 
   static constexpr uint32_t BLOCK_M = 32;
-  static constexpr uint32_t BLOCK_N = N;   
+  static constexpr uint32_t BLOCK_N = N;
   static constexpr uint32_t BLOCK_K = 64;
   // static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;   // 64
 
@@ -34,11 +34,9 @@ struct WGSpMMConfig {
   // fp16 -- 16x8x16
   // int8 -- 16x8x16 / 16x8x32
 
-  // mma can be 16 or 32, wgmma must be 32
-  // 这里 16-8-32
   static constexpr uint32_t MMA_M = use_mma ? 16 : BLOCK_M;
   static constexpr uint32_t MMA_N = use_mma ? 8 : BLOCK_N;
-  static constexpr uint32_t MMA_K = use_mma ? 16 : 32;
+  static constexpr uint32_t MMA_K = use_mma ? 32 : 32;
   static constexpr bool kUseMMA = use_mma;
   
   static constexpr uint32_t kNumStages = stages;
@@ -50,11 +48,11 @@ struct WGSpMMConfig {
   static constexpr uint32_t kNumAccum = BLOCK_M * BLOCK_N / 64;
 
   static constexpr uint32_t SMEM_A_SIZE_PER_STAGE =
-      BLOCK_M * BLOCK_K * sizeof(half);
+      BLOCK_M * BLOCK_K * sizeof(uint8_t);
   static constexpr uint32_t SMEM_B_SIZE_PER_STAGE =
-      BLOCK_N * BLOCK_K * sizeof(half);
+      BLOCK_N * BLOCK_K * sizeof(uint8_t);
   static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE = 2 * sizeof(uint64_t);
-  static constexpr uint32_t SMEM_D_SIZE = BLOCK_M * BLOCK_N * sizeof(half);
+  static constexpr uint32_t SMEM_D_SIZE = BLOCK_M * BLOCK_N * sizeof(uint32_t);
 
   static constexpr uint32_t SMEM_A_SIZE = kNumStages * SMEM_A_SIZE_PER_STAGE;
   static constexpr uint32_t SMEM_B_SIZE =
@@ -68,8 +66,8 @@ struct WGSpMMConfig {
 
   static_assert(SMEM_SIZE <= 232448); // for H100
 
-  static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);
-  static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);
+  static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);  // 32
+  static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);  // 32
   static constexpr uint32_t kNumTMAThreads = 64;
   static constexpr uint32_t kNumComputeThreads = 64;
   static constexpr uint32_t kNumComputeWarps = kNumComputeThreads / 32;
@@ -105,9 +103,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
   extern __shared__ __align__(1024) uint8_t smem_buffer[];
   static_assert(Config::SMEM_D_SIZE % 1024 == 0);
 
-  auto smem_d = reinterpret_cast<half*>(smem_buffer);
-  half* smem_a[Config::kNumStages];
-  half* smem_b[Config::kNumStages];
+  auto smem_d = reinterpret_cast<uint32_t*>(smem_buffer);
+  uint8_t* smem_a[Config::kNumStages];
+  uint8_t* smem_b[Config::kNumStages];
   Barrier* full_barriers[Config::kNumStages];
   Barrier* empty_barriers[Config::kNumStages];
 
@@ -115,9 +113,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
 // Fill shared memory pointers
 #pragma unroll
   for (int i = 0; i < Config::kNumStages; i++) {
-    smem_a[i] = reinterpret_cast<half*>(smem_buffer + Config::SMEM_D_SIZE +
+    smem_a[i] = reinterpret_cast<uint8_t*>(smem_buffer + Config::SMEM_D_SIZE +
                                         i * Config::SMEM_A_SIZE_PER_STAGE);
-    smem_b[i] = reinterpret_cast<half*>(
+    smem_b[i] = reinterpret_cast<uint8_t*>(
         smem_buffer + Config::SMEM_D_SIZE + Config::SMEM_A_SIZE +
         i * Config::SMEM_B_SIZE_PER_STAGE);
   }
@@ -222,7 +220,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
         __shfl_sync(0xffffffff, threadIdx.x / Config::kNumComputeThreads, 0);
 
     // Compute warpgroup
-    half accum[Config::kNumAccum] = {};
+    uint32_t accum[Config::kNumAccum] = {};
 
     // Empty barrier arrival
     auto empty_barrier_arrive = [&](int s) {
@@ -257,9 +255,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               {
                 int warp_m = warp_idx;          
                 int lane_m = lane_idx % 16;       // 0-7, 8-15, 0-7, 8-15 
-                int lane_k = lane_idx / 16 * 8;   // 0, 0, 8, 8
+                int lane_k = lane_idx / 16 * 16;   // 0, 0, 16, 16
                 int m_base = warp_m * 16; 
-                int k_base = iter_k * 16; 
+                int k_base = iter_k * 32; 
 
                 auto smem_a_ptr =
                     smem_a[s] + (m_base + lane_m) * Config::BLOCK_K + k_base + lane_k; 
@@ -272,9 +270,9 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               uint32_t b0, b1;
               {
                 int lane_n= lane_idx % 8;  // 0-7 0-7       
-                int lane_k = lane_idx / 8 * 8;  // 0 8
+                int lane_k = lane_idx / 8 * 16;  // 0 16
                 int n_base = iter_n * 8; 
-                int k_base = iter_k * 16; 
+                int k_base = iter_k * 32; 
 
                 auto smem_b_ptr = smem_b[s] + (n_base + lane_n) * Config::BLOCK_K + k_base + lane_k; 
                 cute::SM75_U32x2_LDSM_N::copy(
@@ -286,10 +284,16 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               uint32_t& accum0 =
                   reinterpret_cast<uint32_t&>(accum[iter_n * 4 + 0]);
               uint32_t& accum1 =
+                  reinterpret_cast<uint32_t&>(accum[iter_n * 4 + 1]);
+              uint32_t& accum2 =
                   reinterpret_cast<uint32_t&>(accum[iter_n * 4 + 2]);
-              SM80_16x8x16_F16F16F16_ROWCOL::fma(
-                  accum0, accum1, a00, a10, a01, a11, b0, b1, accum0,
-                  accum1);
+              uint32_t& accum3 =
+                  reinterpret_cast<uint32_t&>(accum[iter_n * 4 + 3]);
+
+              SM80_16x8x32_S32U8U8S32_ROWCOL::fma(
+                  accum0, accum1, accum2, accum3, a00, a10, a01, a11, b0, b1, accum0,
+                  accum1, accum2, accum3);
+              
             }
           }
         } 
@@ -306,17 +310,19 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
 
     // Write back to shared memory using STSM
     static_assert(Config::kNumAccum % 4 == 0, "Invalid STSM x2 vectorization");
-
+    // smem_d[0] = accum[0];
 #pragma unroll
     for (auto i = 0; i < Config::kNumAccum / 4; ++i) {
-      int lane_m = lane_idx % 16;  // 0-7 8-15       
-      int lane_n = lane_idx / 16 * 8;  // 0 0
-      int m_base = warp_idx * 16;
-      int n_base = i * 8;
-      SM90_U32x2_STSM_N<half2>::copy(
-          half2(accum[i * 4 + 0], accum[i * 4 + 1]),
-          half2(accum[i * 4 + 2], accum[i * 4 + 3]),
-          smem_d + (m_base + lane_m) * Config::BLOCK_N + n_base + lane_n);
+        // smem_d
+        int m_base = warp_idx * 16;
+        int n_base = i * 8;
+        int groupID           = lane_idx >> 2;
+        int threadID_in_group = lane_idx % 4;
+
+        smem_d[(m_base + groupID) * Config::BLOCK_N + n_base + (threadID_in_group * 2) + 0] = accum[i * 4 + 0];
+        smem_d[(m_base + groupID) * Config::BLOCK_N + n_base + (threadID_in_group * 2) + 1] = accum[i * 4 + 1];
+        smem_d[(m_base + groupID + 8) * Config::BLOCK_N + n_base + (threadID_in_group * 2) + 0] = accum[i * 4 + 2];
+        smem_d[(m_base + groupID + 8) * Config::BLOCK_N + n_base + (threadID_in_group * 2) + 1] = accum[i * 4 + 3];
     }
 
     cute::tma_store_fence();
@@ -336,7 +342,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
 
 template <uint32_t m, uint32_t n, uint32_t k, uint32_t N, uint32_t stages,
           uint32_t multicast, bool use_mma>
-void wgspmm(half* dense1_gpu, half* dense2_gpu, half* output_gpu) {
+void wgspmm(uint8_t* dense1_gpu, uint8_t* dense2_gpu, uint32_t* output_gpu) {
   using Config = WGSpMMConfig<m, n, k, N, stages, multicast, use_mma>;
 
   // // tensor map
@@ -364,8 +370,6 @@ void wgspmm(half* dense1_gpu, half* dense2_gpu, half* output_gpu) {
   config.dynamicSmemBytes = Config::SMEM_SIZE;
   config.stream = nullptr;
 
-  // // Clusters for TMA multicast
-  // // NOTES: `>= 4` cluster size will cause performance degradation
   cudaLaunchAttribute attr;
   attr.id = cudaLaunchAttributeClusterDimension;
   attr.val.clusterDim = {multicast, 1, 1};

@@ -369,6 +369,62 @@ protected:
 // Prototype for CudaMatrix s.t. we can reference in Matrix API.
 template <typename Value> class CudaMatrix;
 
+class Matrix_S {
+public:
+
+  Matrix_S(int rows, int columns, std::mt19937 &generator);
+
+  ~Matrix_S() { delete[] values_; }
+
+  Matrix_S(const Matrix_S &) = delete;
+  Matrix_S &operator=(const Matrix_S &) = delete;
+  Matrix_S(Matrix_S &&) = delete;
+  Matrix_S &operator=(Matrix_S &&) = delete;
+
+  const uint8_t *Values() const { return values_; }
+  uint8_t *Values() { return values_; }
+
+  int Rows() const { return rows_; }
+
+  int Columns() const { return columns_; }
+
+  void Transpose();
+
+public:
+  uint8_t *values_;
+  int rows_, columns_;
+};
+
+
+
+class Matrix_X {
+public:
+
+  Matrix_X(int rows, int columns, std::mt19937 &generator);
+
+  ~Matrix_X() { delete[] values_; }
+
+  Matrix_X(const Matrix_X &) = delete;
+  Matrix_X &operator=(const Matrix_X &) = delete;
+  Matrix_X(Matrix_X &&) = delete;
+  Matrix_X &operator=(Matrix_X &&) = delete;
+
+  const uint32_t *Values() const { return values_; }
+  uint32_t *Values() { return values_; }
+
+  int Rows() const { return rows_; }
+
+  int Columns() const { return columns_; }
+
+  void Transpose();
+
+public:
+  uint32_t *values_;
+  int rows_, columns_;
+};
+
+
+
 /**
  * @brief Simple dense matrix class for managing pointers and memory.
  */
@@ -431,6 +487,8 @@ public:
    * @brief Construct a dense matrix on gpu from one on the host.
    */
   explicit CudaMatrix(const Matrix &matrix);
+  explicit CudaMatrix(const Matrix_S &matrix);
+  explicit CudaMatrix(const Matrix_X &matrix);
 
   ~CudaMatrix() { CUDA_CALL(cudaFree(values_)); }
 
@@ -465,6 +523,12 @@ inline std::vector<float> ToVector(const SparseMatrix &sparse_matrix) {
 inline std::vector<float> ToVector(const Matrix &matrix) {
   int num = matrix.Rows() * matrix.Columns();
   std::vector<float> out(matrix.Values(), matrix.Values() + num);
+  return out;
+}
+
+inline std::vector<uint32_t> ToVector_X(const uint32_t* value, size_t m, size_t n) {
+  int num = m * n;
+  std::vector<uint32_t> out(value, value + num);
   return out;
 }
 

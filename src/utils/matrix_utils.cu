@@ -105,7 +105,7 @@ __global__ void ConvertKernel(const double *in, float *out_i, int n) {
 template <typename ValueType>
 void MakeDenseMatrix(int rows, int columns, ValueType *matrix,
                      std::mt19937 &generator) {
-  std::uniform_real_distribution<float> dist(-1., 1.);
+  std::uniform_real_distribution<float> dist(-255., 255.);
   // Generate random values for the matrix.
   for (int64_t i = 0; i < static_cast<int64_t>(rows) * columns; ++i) {
     matrix[i] = dist(generator);
@@ -728,6 +728,51 @@ void CudaSparseMatrix<Value>::InitFromSparseMatrix(
   }
 }
 
+
+Matrix_S::Matrix_S(int rows, int columns, std::mt19937 &generator) {
+  rows_ = rows;
+  columns_ = columns;
+
+  // Allocate storage for the matrix
+  values_ = new uint8_t[rows_ * columns_];
+  MakeDenseMatrix(rows_, columns_, values_, generator);
+}
+
+void Matrix_S::Transpose() {
+  auto buf = new uint8_t[rows_ * columns_];
+  for (auto i = 0; i < columns_; i++) {
+    for (auto j = 0; j < rows_; j++) {
+      buf[i * rows_ + j] = values_[i + j * columns_];
+    }
+  }
+  memcpy(values_, buf, rows_ * columns_ * sizeof(uint8_t));
+  std::swap(rows_, columns_);
+  delete[] buf;
+}
+
+Matrix_X::Matrix_X(int rows, int columns, std::mt19937 &generator) {
+  rows_ = rows;
+  columns_ = columns;
+
+  // Allocate storage for the matrix
+  values_ = new uint32_t[rows_ * columns_];
+  MakeDenseMatrix(rows_, columns_, values_, generator);
+}
+
+void Matrix_X::Transpose() {
+  auto buf = new uint32_t[rows_ * columns_];
+  for (auto i = 0; i < columns_; i++) {
+    for (auto j = 0; j < rows_; j++) {
+      buf[i * rows_ + j] = values_[i + j * columns_];
+    }
+  }
+  memcpy(values_, buf, rows_ * columns_ * sizeof(uint32_t));
+  std::swap(rows_, columns_);
+  delete[] buf;
+}
+
+
+
 Matrix::Matrix(int rows, int columns, std::mt19937 &generator) {
   rows_ = rows;
   columns_ = columns;
@@ -825,6 +870,43 @@ CudaMatrix<__half>::CudaMatrix(const Matrix &matrix) {
   CUDA_CALL(cudaMemcpy(values_, buf, sizeof(__half) * n, cudaMemcpyHostToDevice));
   delete [] buf;
 }
+
+
+template<>
+CudaMatrix<uint8_t>::CudaMatrix(const Matrix_S &matrix) {
+  rows_ = matrix.Rows();
+  columns_ = matrix.Columns();
+  auto n = rows_ * columns_;
+
+  uint8_t *buf = new uint8_t[n];
+  for (auto i = 0; i < n; i++) {
+    buf[i] = matrix.Values()[i];
+  }
+  
+  CUDA_CALL(cudaMalloc(&values_, sizeof(uint8_t) * n));
+  CUDA_CALL(cudaMemcpy(values_, buf, sizeof(uint8_t) * n, cudaMemcpyHostToDevice));
+  delete [] buf;
+}
+
+
+template<>
+CudaMatrix<uint32_t>::CudaMatrix(const Matrix_X &matrix) {
+  rows_ = matrix.Rows();
+  columns_ = matrix.Columns();
+  auto n = rows_ * columns_;
+
+  uint32_t *buf = new uint32_t[n];
+  for (auto i = 0; i < n; i++) {
+    buf[i] = matrix.Values()[i];
+  }
+  
+  CUDA_CALL(cudaMalloc(&values_, sizeof(uint32_t) * n));
+  CUDA_CALL(cudaMemcpy(values_, buf, sizeof(uint32_t) * n, cudaMemcpyHostToDevice));
+  delete [] buf;
+}
+
+
+
 
 template <typename Value>
 CudaMatrix<Value>::CudaMatrix(const Matrix &matrix) {

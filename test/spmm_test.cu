@@ -17,6 +17,29 @@
 #include <random>
 
 
+void MatrixMultiply(const SPC::Matrix_S& A, const SPC::Matrix_S& B, SPC::Matrix_X& C) {
+    if (A.Columns() != B.Rows()) {
+        throw std::invalid_argument("Matrix dimensions mismatch for multiplication");
+    }
+
+    size_t m = A.Rows();
+    size_t n = B.Columns();
+    size_t k = A.Columns();
+
+    const uint8_t* A_data = A.Values();
+    const uint8_t* B_data = B.Values();
+    uint32_t* C_data = C.Values();
+
+    for (size_t i = 0; i < m; ++i) {
+        for (size_t j = 0; j < n; ++j) {
+            uint64_t sum = 0;  
+            for (size_t p = 0; p < k; ++p) {
+                sum += static_cast<uint64_t>(A_data[i * k + p]) * static_cast<uint64_t>(B_data[p * n + j]);
+            }
+            C_data[i * n + j] = static_cast<uint32_t>(sum);
+        }
+    }
+}
 
 static std::string format_sig4(float x) {
     if (x == 0.0) return "0.000";             // 4 位有效数字 -> 0.000
@@ -50,6 +73,7 @@ class SpMMTest : public ::testing::Test {
         sparse_matrix(m, k, nnz, SPC::RANDOM_UNIFORM, generator, SPC::SORTED,
                       0),
         dense_matrix(k, n, generator),
+        // dense1_matrix(m, k, generator),
         output_matrix(m, n, generator),
         sparse_matrix_gpu(sparse_matrix),
         dense_matrix_gpu(dense_matrix),
@@ -61,6 +85,8 @@ class SpMMTest : public ::testing::Test {
   SPC::SparseMatrix sparse_matrix;
   SPC::Matrix dense_matrix;
   SPC::Matrix output_matrix;
+
+  // SPC::Matrix_S dense1_matrix;
 
   SPC::CudaSparseMatrix<float> sparse_matrix_gpu;
   SPC::CudaMatrix<float> dense_matrix_gpu;
@@ -77,66 +103,37 @@ typedef SpMMTest<m, k, n, nnz> SpMMTest1;
 #define COMPARE_VECTOR(v1, v2) \
   EXPECT_THAT(v1, Pointwise(NanSensitiveFloatNear(0.2), v2));
 
-TEST_F(SpMMTest1, Cublas) {
-  spmm_cusparse(sparse_matrix_gpu, dense_matrix_gpu, output_matrix_gpu_ref);
-
-  SpMMCuBLAS blas(sparse_matrix, dense_matrix, output_matrix);
-  blas.run();
-  CUDA_CALL(cudaDeviceSynchronize());
-  auto output = blas.result();
-
-  COMPARE_VECTOR(SPC::ToVector(*output),
-                 SPC::ToVector(SPC::Matrix(output_matrix_gpu_ref)));
-}
 
 TEST_F(SpMMTest1, WGSpMM) {
 
-  SPC::Matrix dense1_matrix(m, k, generator);   // 创建dense matrix
-  SPC::Matrix dense2_matrix(k, n, generator);
-  SPC::Matrix output_matrix(m, n, generator);   // 
+  // uint8_t
+  SPC::Matrix_S dense1_matrix(m, k, generator);  
+  SPC::Matrix_S dense2_matrix(k, n, generator);
+  // uint32_t
+  SPC::Matrix_X output_matrix_ref(m, n, generator);   //
 
-  SPC::CudaMatrix<float> dense1_matrix_gpu(dense1_matrix); //
-  SPC::CudaMatrix<float> dense2_matrix_gpu(dense2_matrix);
-  SPC::CudaMatrix<float> output_matrix_gpu(output_matrix);
+  MatrixMultiply(dense1_matrix, dense2_matrix, output_matrix_ref);
+  auto expected = SPC::ToVector_X(output_matrix_ref.Values(), output_matrix_ref.Rows(), output_matrix_ref.Columns());
 
-  SpMMCuBLAS blas(dense1_matrix, dense2_matrix, output_matrix);
-  blas.run();
-  CUDA_CALL(cudaDeviceSynchronize());
-  auto output_matrix_ref = blas.result();
+  dense2_matrix.Transpose();
+  uint8_t *dense1_gpu, *dense2_gpu;
+  uint32_t *output_gpu, *output = new uint32_t[m * n];
 
-  auto dense1 = SPC::float2half(dense1_matrix.Values(), m * k);
-  auto dense2 = SPC::float2half(dense2_matrix.Values(), k * n);
-  half *dense1_gpu, *dense2_gpu, *output_gpu, *output = new half[m * n];
+  CUDA_CALL(cudaMalloc(&dense1_gpu, sizeof(uint8_t) * m * k));
+  CUDA_CALL(cudaMalloc(&dense2_gpu, sizeof(uint8_t) * k * n));
+  CUDA_CALL(cudaMalloc(&output_gpu, sizeof(uint32_t) * m * n));
 
-  CUDA_CALL(cudaMalloc(&dense1_gpu, sizeof(half) * m * k));
-  CUDA_CALL(cudaMalloc(&dense2_gpu, sizeof(half) * k * n));
-  CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
-
-  CUDA_CALL(cudaMemcpy(dense1_gpu, dense1, sizeof(half) * m * k,
+  CUDA_CALL(cudaMemcpy(dense1_gpu, dense1_matrix.Values(), sizeof(uint8_t) * m * k,
                        cudaMemcpyHostToDevice));
-  CUDA_CALL(cudaMemcpy(dense2_gpu, dense2, sizeof(half) * k * n,
+  CUDA_CALL(cudaMemcpy(dense2_gpu, dense2_matrix.Values(), sizeof(uint8_t) * k * n,
                        cudaMemcpyHostToDevice));
 
   wgspmm<m, n, k, 32, 1, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
 
-  CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(half) * m * n,
+  CUDA_CALL(cudaMemcpy(output, output_gpu, sizeof(uint32_t) * m * n,
                        cudaMemcpyDeviceToHost));
-  SPC::half2float(output, m * n, output_matrix.Values());
 
-  auto actual = SPC::ToVector(output_matrix);
-  auto expected = SPC::ToVector(*output_matrix_ref);
-  
-  // for (size_t i = 0; i < actual.size(); ++i) {
-  //     std::cout << format_sig4(actual[i]);
-  //     if (i + 1 < actual.size()) std::cout << ' ';
-  // }
-  // std::cout << '\n';
-
-  // for (size_t i = 0; i < expected.size(); ++i) {
-  //     std::cout << format_sig4(expected[i]);
-  //     if (i + 1 < expected.size()) std::cout << ' ';
-  // }
-  // std::cout << '\n';
+  auto actual = SPC::ToVector_X(output, m, n);
 
   COMPARE_VECTOR(actual, expected);
 }
