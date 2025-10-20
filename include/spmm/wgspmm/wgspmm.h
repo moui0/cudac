@@ -26,8 +26,8 @@ struct WGSpMMConfig {
 
   static constexpr uint32_t BLOCK_M = 32;
   static constexpr uint32_t BLOCK_N = N;
-  static constexpr uint32_t BLOCK_K = 64;
-  // static constexpr uint32_t BLOCK_K_HALF = BLOCK_K / 2;   // 64
+  static constexpr uint32_t BLOCK_K = 128;
+  static constexpr uint32_t GRID_K = 32 * 1024;
 
   // mma 怎么操作?  m-n-k
   // fp16 sp -- 16x8x16 / 16x8x32
@@ -44,7 +44,7 @@ struct WGSpMMConfig {
 
   static constexpr uint32_t kFullKOfAllStages = kNumStages * BLOCK_K;  // 这个什么用，后面再说。
   static constexpr uint32_t kNumIterations =
-      ceil_div(SHAPE_K, kFullKOfAllStages);
+      ceil_div(GRID_K, kFullKOfAllStages);
   static constexpr uint32_t kNumAccum = BLOCK_M * BLOCK_N / 64;
 
   static constexpr uint32_t SMEM_A_SIZE_PER_STAGE =
@@ -66,8 +66,12 @@ struct WGSpMMConfig {
 
   static_assert(SMEM_SIZE <= 232448); // for H100
 
-  static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M);  // 32
-  static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);  // 32
+  // static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_M, BLOCK_M); 
+  // static constexpr uint32_t GRID_DIM_Y = ceil_div(SHAPE_N, BLOCK_N);  
+  static constexpr uint32_t GRID_DIM_X = ceil_div(SHAPE_K, GRID_K);
+  static constexpr uint32_t GRID_DIM_Y = 1;
+
+
   static constexpr uint32_t kNumTMAThreads = 64;
   static constexpr uint32_t kNumComputeThreads = 64;
   static constexpr uint32_t kNumComputeWarps = kNumComputeThreads / 32;
@@ -76,8 +80,8 @@ struct WGSpMMConfig {
   static_assert(SHAPE_M >= BLOCK_M && SHAPE_M % BLOCK_M == 0);
   static_assert(SHAPE_N >= BLOCK_N && SHAPE_N % BLOCK_N == 0);
   static_assert(SHAPE_K >= BLOCK_K && SHAPE_K % BLOCK_K == 0);
-  static_assert(SHAPE_M % (BLOCK_M * kNumTMAMulticast) == 0 &&
-                GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
+  // static_assert(SHAPE_M % (BLOCK_M * kNumTMAMulticast) == 0 &&
+  //               GRID_DIM_X * GRID_DIM_Y % kNumTMAMulticast == 0);
 };
 
 template <typename Config>
@@ -162,7 +166,8 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
   };
 
   // Block scheduler
-  uint32_t m_block_idx = blockIdx.x, n_block_idx = blockIdx.y;
+  // uint32_t m_block_idx = blockIdx.x, n_block_idx = blockIdx.y;
+  uint32_t k_grid_idx = blockIdx.x;
 
 
   if (threadIdx.x >= Config::kNumComputeThreads) {
@@ -174,7 +179,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
         constexpr int kNumInnerStages =
             kHasDivisibleStages
                 ? Config::kNumStages
-                : (Config::SHAPE_K % Config::kFullKOfAllStages) /
+                : (Config::GRID_K % Config::kFullKOfAllStages) /
                       Config::BLOCK_K;
         static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
 
@@ -186,12 +191,12 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
           int k_block_idx = k_iter * Config::kNumStages + s;
 
           tma_copy(&tensor_map_a, reinterpret_cast<uint64_t*>(&full_barrier),
-                   smem_a[s], k_block_idx * Config::BLOCK_K,
-                   m_block_idx * Config::BLOCK_M);
+                   smem_a[s], (k_block_idx + k_grid_idx * (Config::GRID_K / Config::BLOCK_K)) * Config::BLOCK_K,
+                   0);
           tma_copy<Config::kNumTMAMulticast>(
               &tensor_map_b, reinterpret_cast<uint64_t*>(&full_barrier),
-              smem_b[s], k_block_idx * Config::BLOCK_K,
-              n_block_idx * Config::BLOCK_N);
+              smem_b[s], (k_block_idx + k_grid_idx * (Config::GRID_K / Config::BLOCK_K)) * Config::BLOCK_K,
+              0);
 
           full_barrier.arrive_and_expect_tx(Config::SMEM_A_SIZE_PER_STAGE +
                                             Config::SMEM_B_SIZE_PER_STAGE);
@@ -239,7 +244,7 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
       constexpr int kNumInnerStages =
           kHasDivisibleStages
               ? Config::kNumStages
-              : (Config::SHAPE_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
+              : (Config::GRID_K % Config::kFullKOfAllStages) / Config::BLOCK_K;
       static_assert(kNumInnerStages != 0, "Invalid number of inner stages");
 
 #pragma unroll
@@ -331,8 +336,8 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
     // Use TMA store to write back to global memory
     if (threadIdx.x == 0) {
       cute::SM90_TMA_STORE_2D::copy(&tensor_map_d, smem_d,
-                                    n_block_idx * Config::BLOCK_N,
-                                    m_block_idx * Config::BLOCK_M);
+                                    k_grid_idx * Config::BLOCK_N,
+                                    0);
       cute::tma_store_arrive();
       cute::tma_store_wait<0>();
     }
@@ -353,9 +358,10 @@ void wgspmm(uint8_t* dense1_gpu, uint8_t* dense2_gpu, uint32_t* output_gpu) {
       dense2_gpu, Layout::ColMajor, k, n, Config::BLOCK_K, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
   auto tma_d_desc = make_2d_tma_desc(
-      output_gpu, Layout::RowMajor, m, n, Config::BLOCK_M, Config::BLOCK_N,
+      output_gpu, Layout::RowMajor, m, n * (Config::SHAPE_K / Config::GRID_K), Config::BLOCK_M, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
-
+  
+  // printf("grid: %d\n", Config::GRID_DIM_X * Config::GRID_DIM_Y);
   dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);
   dim3 block_dim(Config::kNumTMAThreads + Config::kNumComputeThreads);
 

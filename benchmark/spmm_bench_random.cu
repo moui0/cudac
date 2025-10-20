@@ -13,9 +13,10 @@
 #include <cstring>
 #include <random>
 
-constexpr int m = 1024 * 16;
-constexpr int k = 1024 * 4;
-constexpr int n = 64;
+constexpr int t = 1700;
+constexpr int m = 32;
+constexpr int k = 32 * 1024 * t;
+constexpr int n = 32;
 
 static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
   // std::vector<int> dims = {7168};
@@ -26,7 +27,7 @@ static void BenchmarkArgs(benchmark::internal::Benchmark* b) {
   //     b->Args({d, d, 32, static_cast<int>(d * d * (1 - s))});
   //   }
   // }
-  b->Args({m, k, n, static_cast<int>(m * k * (1 - .5))});
+  b->Args({m, k, n, static_cast<int>(m * k * 1)});
 }
 
 static void ReportFlops(benchmark::State& state) {
@@ -220,43 +221,47 @@ static void BM_SpMM_Cublas(benchmark::State& state) {
 
 static void BM_SpMM_WGSpMM(benchmark::State& state) {
   std::mt19937 generator(std::random_device{}());
-  SPC::SparseMatrix sparse_matrix(m, k, m * k / 2, SPC::STRUCTURED_2_4,
-                                  generator, SPC::IDENTITY, 0);
-  sparse_matrix.Preprocess();
-  SPC::CudaSparseMatrix<float> sparse_matrix_gpu(sparse_matrix);
-  SPC::Matrix dense_matrix(k, n, generator);
-  SPC::Matrix output_matrix(m, n, generator);
 
-  auto dense = SPC::float2half(dense_matrix.Values(), n * k);
-  half *dense_gpu, *output_gpu;
-  CUDA_CALL(cudaMalloc(&dense_gpu, sizeof(half) * n * k));
-  CUDA_CALL(cudaMalloc(&output_gpu, sizeof(half) * m * n));
-  CUDA_CALL(cudaMemcpy(dense_gpu, dense, sizeof(half) * n * k,
+  // uint8_t
+  SPC::Matrix_S dense1_matrix(m, k, generator);  
+  SPC::Matrix_S dense2_matrix(k, n, generator);
+
+  dense2_matrix.Transpose();
+  uint8_t *dense1_gpu, *dense2_gpu;
+  uint32_t *output_gpu, *output = new uint32_t[m * n * t];
+
+  CUDA_CALL(cudaMalloc(&dense1_gpu, sizeof(uint8_t) * m * k));
+  CUDA_CALL(cudaMalloc(&dense2_gpu, sizeof(uint8_t) * k * n));
+  CUDA_CALL(cudaMalloc(&output_gpu, sizeof(uint32_t) * m * n * t));
+
+  CUDA_CALL(cudaMemcpy(dense1_gpu, dense1_matrix.Values(), sizeof(uint8_t) * m * k,
+                       cudaMemcpyHostToDevice));
+  CUDA_CALL(cudaMemcpy(dense2_gpu, dense2_matrix.Values(), sizeof(uint8_t) * k * n,
                        cudaMemcpyHostToDevice));
 
   for (auto _ : state) {
     GpuTimer timer;
     timer.start();
 
-    // wgspmm<m, n, k, n, 3, 1, true>(sparse_matrix_gpu.meta, sparse_matrix_gpu.values,
-    //                          dense_gpu, output_gpu);
+    wgspmm<m, n, k, 32, 4, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);
   }
   ReportFlops(state);
 
-  CUDA_CALL(cudaFree(dense_gpu));
+  CUDA_CALL(cudaFree(dense1_gpu));
+  CUDA_CALL(cudaFree(dense2_gpu));
   CUDA_CALL(cudaFree(output_gpu));
-  delete[] dense;
+  // delete[] dense;
 }
 
-BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_SpInfer)->Apply(BenchmarkArgs)->UseManualTime();
-BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_CuSparse)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_Sputnik)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_RoDe)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_FlashLLM)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_SpInfer)->Apply(BenchmarkArgs)->UseManualTime();
+// BENCHMARK(BM_SpMM_Cublas)->Apply(BenchmarkArgs)->UseManualTime();
 BENCHMARK(BM_SpMM_WGSpMM)->Apply(BenchmarkArgs)->UseManualTime();
 
 BENCHMARK_MAIN();
