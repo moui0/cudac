@@ -13,7 +13,7 @@
 #include <cstring>
 #include <random>
 
-constexpr int t = 1700;
+constexpr int t = 1024;
 constexpr int m = 32;
 constexpr int k = 32 * 1024 * t;
 constexpr int n = 32;
@@ -243,7 +243,7 @@ static void BM_SpMM_WGSpMM(benchmark::State& state) {
     GpuTimer timer;
     timer.start();
 
-    wgspmm<m, n, k, 32, 4, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
+    wgspmm<m, n, k, 32, 2, 1, true>(dense1_gpu, dense2_gpu, output_gpu);
 
     timer.stop();
     state.SetIterationTime(timer.elapsed_ms() / 1000);

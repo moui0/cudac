@@ -252,8 +252,27 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
         full_barriers[s]->wait(k_iter & 1);
 
         if constexpr (Config::kUseMMA) {
+          
+          auto load_a = [&](auto m, auto k) {
+            auto a_u32_ptr = reinterpret_cast<const uint32_t*>(smem_a[s]);
+            auto offset = m * Config::BLOCK_K + k;
+
+            return load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_128B>(
+                a_u32_ptr, offset / 4);
+          };
+
+          auto load_b = [&](auto n, auto k) {
+            auto b_u32_ptr = reinterpret_cast<const uint32_t*>(smem_b[s]);
+            auto offset = n * Config::BLOCK_K + k;
+
+            return load_smem_swizzle<uint32_t, CU_TENSOR_MAP_SWIZZLE_128B>(
+                b_u32_ptr, offset / 4);
+          };
+
 
           for (int iter_n = 0; iter_n < Config::BLOCK_N / Config::MMA_N; iter_n++) {
+
+#pragma unroll
             for (int iter_k = 0; iter_k < Config::BLOCK_K / Config::MMA_K; iter_k++) {
               
               uint32_t a00, a01, a10, a11;
@@ -264,24 +283,41 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
                 int m_base = warp_m * 16; 
                 int k_base = iter_k * 32; 
 
-                auto smem_a_ptr =
-                    smem_a[s] + (m_base + lane_m) * Config::BLOCK_K + k_base + lane_k; 
+                // auto smem_a_ptr =
+                //     smem_a[s] + (m_base + lane_m) * Config::BLOCK_K + k_base + lane_k; 
                 
-                cute::SM75_U32x4_LDSM_N::copy(
-                    reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a10,
-                    a01, a11);
+                // cute::SM75_U32x4_LDSM_N::copy(
+                //     reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a10,
+                //     a01, a11);
+                int m = m_base + lane_m;
+                int k = k_base + lane_k;
+
+                a00 = load_a(m + 0, k + 0);
+                a10 = load_a(m + 8, k + 0);
+                a01 = load_a(m + 0, k + 16);
+                a11 = load_a(m + 8, k + 16);
               }
 
               uint32_t b0, b1;
               {
-                int lane_n= lane_idx % 8;  // 0-7 0-7       
-                int lane_k = lane_idx / 8 * 16;  // 0 16
+                // int lane_n= lane_idx >> 2;  // 0-7 0-7 0-7 0-7
+                // int lane_k = lane_idx % 4 ;  // 0 16 32 48 
                 int n_base = iter_n * 8; 
                 int k_base = iter_k * 32; 
+                int groupID =  lane_idx >> 2;
+                int threadID_in_group = lane_idx % 4;
+                int lane_n = groupID;
+                int lane_k = threadID_in_group * 4;
 
-                auto smem_b_ptr = smem_b[s] + (n_base + lane_n) * Config::BLOCK_K + k_base + lane_k; 
-                cute::SM75_U32x2_LDSM_N::copy(
-                      reinterpret_cast<cute::uint128_t&>(*smem_b_ptr), b0, b1);
+                // auto smem_b_ptr = smem_b[s] + (n_base + lane_n) * Config::BLOCK_K + k_base + lane_k; 
+                // cute::SM75_U32x2_LDSM_N::copy(
+                //       reinterpret_cast<cute::uint128_t&>(*smem_b_ptr), b0, b1);
+
+                int n = n_base + lane_n;
+                int k = k_base + lane_k;
+
+                b0 = load_b(n + 0, k + 0);
+                b1 = load_b(n + 0, k + 16);
               }
 
               // mma
@@ -298,7 +334,6 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               SM80_16x8x32_S32U8U8S32_ROWCOL::fma(
                   accum0, accum1, accum2, accum3, a00, a10, a01, a11, b0, b1, accum0,
                   accum1, accum2, accum3);
-              
             }
           }
         } 
