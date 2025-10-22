@@ -278,17 +278,13 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               uint32_t a00, a01, a10, a11;
               {
                 int warp_m = warp_idx;          
-                int lane_m = lane_idx % 16;       // 0-7, 8-15, 0-7, 8-15 
-                int lane_k = lane_idx / 16 * 16;   // 0, 0, 16, 16
+                int groupID =  lane_idx >> 2;
+                int threadID_in_group = lane_idx % 4;
                 int m_base = warp_m * 16; 
                 int k_base = iter_k * 32; 
+                int lane_m = groupID;      
+                int lane_k = threadID_in_group * 4; 
 
-                // auto smem_a_ptr =
-                //     smem_a[s] + (m_base + lane_m) * Config::BLOCK_K + k_base + lane_k; 
-                
-                // cute::SM75_U32x4_LDSM_N::copy(
-                //     reinterpret_cast<cute::uint128_t&>(*smem_a_ptr), a00, a10,
-                //     a01, a11);
                 int m = m_base + lane_m;
                 int k = k_base + lane_k;
 
@@ -300,18 +296,12 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
 
               uint32_t b0, b1;
               {
-                // int lane_n= lane_idx >> 2;  // 0-7 0-7 0-7 0-7
-                // int lane_k = lane_idx % 4 ;  // 0 16 32 48 
                 int n_base = iter_n * 8; 
                 int k_base = iter_k * 32; 
                 int groupID =  lane_idx >> 2;
                 int threadID_in_group = lane_idx % 4;
                 int lane_n = groupID;
                 int lane_k = threadID_in_group * 4;
-
-                // auto smem_b_ptr = smem_b[s] + (n_base + lane_n) * Config::BLOCK_K + k_base + lane_k; 
-                // cute::SM75_U32x2_LDSM_N::copy(
-                //       reinterpret_cast<cute::uint128_t&>(*smem_b_ptr), b0, b1);
 
                 int n = n_base + lane_n;
                 int k = k_base + lane_k;
@@ -321,7 +311,6 @@ __global__ void wgspmm(const __grid_constant__ CUtensorMap tensor_map_a,
               }
 
               // mma
-              // 
               uint32_t& accum0 =
                   reinterpret_cast<uint32_t&>(accum[iter_n * 4 + 0]);
               uint32_t& accum1 =
@@ -388,15 +377,14 @@ void wgspmm(uint8_t* dense1_gpu, uint8_t* dense2_gpu, uint32_t* output_gpu) {
   // // tensor map
   auto tma_a_desc = make_2d_tma_desc(
       dense1_gpu, Layout::RowMajor, m, k, Config::BLOCK_M,
-      Config::BLOCK_K, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
+      Config::BLOCK_K, CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
   auto tma_b_desc = make_2d_tma_desc(
       dense2_gpu, Layout::ColMajor, k, n, Config::BLOCK_K, Config::BLOCK_N,
-      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
+      CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
   auto tma_d_desc = make_2d_tma_desc(
       output_gpu, Layout::RowMajor, m, n * (Config::SHAPE_K / Config::GRID_K), Config::BLOCK_M, Config::BLOCK_N,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);
-  
-  // printf("grid: %d\n", Config::GRID_DIM_X * Config::GRID_DIM_Y);
+
   dim3 grid_dim(Config::GRID_DIM_X, Config::GRID_DIM_Y);
   dim3 block_dim(Config::kNumTMAThreads + Config::kNumComputeThreads);
 
