@@ -93,15 +93,15 @@ struct WGSpMMConfig {
   static constexpr uint32_t SMEM_META_SIZE_PER_STAGE =
       BLOCK_M / 2 * BLOCK_K / 16 * sizeof(uint32_t);
   static constexpr uint32_t SMEM_A_SIZE_PER_STAGE =
-      BLOCK_M * BLOCK_K_HALF * sizeof(half);
+      BLOCK_M * BLOCK_K_HALF * sizeof(half) / 2;
   static constexpr uint32_t SMEM_RESIDUAL_META_SIZE_PER_STAGE =
       BLOCK_M / 2 * BLOCK_K / 32 * sizeof(uint32_t);
   static constexpr uint32_t SMEM_RESIDUAL_A_SIZE_PER_STAGE =
-      BLOCK_M * BLOCK_K_HALF / 2 * sizeof(half);
+      BLOCK_M * BLOCK_K_HALF / 2 * sizeof(half) / 2;
   static constexpr uint32_t SMEM_RESIDUAL_B_SIZE_PER_STAGE =
-      BLOCK_N * BLOCK_K / 2 * sizeof(half);
+      BLOCK_N * BLOCK_K / 2 * sizeof(half) / 2;
   static constexpr uint32_t SMEM_B_SIZE_PER_STAGE =
-      BLOCK_N * BLOCK_K * sizeof(half);
+      BLOCK_N * BLOCK_K * sizeof(half) / 2;
   static constexpr uint32_t SMEM_BARRIER_SIZE_PER_STAGE = 2 * sizeof(uint64_t);
   static constexpr uint32_t SMEM_RESERVE_SIZE_PER_STAGE =
       kNumHeads * kNumReserve * sizeof(uint32_t);
@@ -334,8 +334,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
         0xffffffff, threadIdx.x / Config::kNumComputeThreadsPerGroup, 0);
 
     static_assert(Config::kNumStages > 1);
-    half sparse[Config::kNumStages][2][Config::kNumNNZPerIter] = {};
-    half2 dense2[Config::kNumStages][2][Config::kNumNNZPerIter]
+    char sparse[Config::kNumStages][2][Config::kNumNNZPerIter] = {};
+    char2 dense2[Config::kNumStages][2][Config::kNumNNZPerIter]
                 [Config::BLOCK_N / 8] = {};
 
     // prefetch first block from gmem to reg
@@ -349,8 +349,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
                              Config::SHAPE_M +
                          row_idx];
         uint16_t col = x >> 16;
-        sparse[0][i][j] = __ushort_as_half(x & 0xffff);
-        auto _dense = reinterpret_cast<const half2*>(
+        sparse[0][i][j] = x & 0xff;
+        auto _dense = reinterpret_cast<const char2*>(
             dense + col * Config::SHAPE_N + n_block_idx * Config::BLOCK_N +
             lane_idx % 4 * 2);
 #pragma unroll
@@ -389,9 +389,8 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
             for (int j = 0; j < Config::kNumNNZPerIter; j++) {
               auto x = *(smem_col_val[s] + j * Config::BLOCK_M + row_idx);
               uint16_t col = x >> 16;
-              sparse[(s + 1) % Config::kNumStages][i][j] =
-                  __ushort_as_half(x & 0xffff);
-              auto _dense = reinterpret_cast<const half2*>(
+              sparse[(s + 1) % Config::kNumStages][i][j] = x & 0xff;
+              auto _dense = reinterpret_cast<const char2*>(
                   dense + col * Config::SHAPE_N +
                   n_block_idx * Config::BLOCK_N + lane_idx % 4 * 2);
 #pragma unroll
@@ -502,7 +501,7 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           }
           warpgroup_arrive();
 #pragma unroll
-          for (int k = 0; k < Config::kNumMMA; k++) {
+          for (int k = 0; k < Config::kNumMMA / 2; k++) {
             auto desc_a = make_smem_desc(
                 smem_a[s] + math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF +
                     k * Config::MMA_K / 2,
@@ -538,7 +537,7 @@ __cluster_dims__(Config::kNumTMAMulticast, 1, 1) __global__ void wgspmm_kernel(
           }
           warpgroup_arrive();
 #pragma unroll
-          for (int k = 0; k < Config::kNumMMA / 2; k++) {
+          for (int k = 0; k < Config::kNumMMA / 2 / 2; k++) {
             auto desc_a = make_smem_desc(
                 smem_residual_a[s] +
                     math_wg_idx * Config::MMA_M * Config::BLOCK_K_HALF / 2 +
@@ -638,17 +637,17 @@ void wgspmm(half* zero, uint32_t* metas, half* values, uint32_t* reserve,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_32B);
   auto tma_a_desc = make_2d_tma_desc(
       values, Layout::RowMajor, Config::SHAPE_M, Config::SHAPE_K / 2,
-      Config::BLOCK_M, Config::BLOCK_K_HALF,
+      Config::BLOCK_M / 2, Config::BLOCK_K_HALF,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_128B);
   auto tma_residual_meta_desc = make_2d_tma_desc(
       residual_metas, Layout::RowMajor, Config::SHAPE_M / 2,
       Config::SHAPE_K / 32, Config::BLOCK_M / 2, Config::BLOCK_K / 32,
       CUtensorMapSwizzle::CU_TENSOR_MAP_SWIZZLE_NONE);  // TODO 32B
   auto tma_residual_b_desc = make_3d_tma_desc(
-      dense, Config::SHAPE_N, 4, Config::SHAPE_K / 4, Config::BLOCK_N, 2,
+      dense, Config::SHAPE_N, 4, Config::SHAPE_K / 4, Config::BLOCK_N / 2, 2,
       Config::BLOCK_K / 4, Config::B_SWIZZLE);
   auto tma_b_desc = make_2d_tma_desc(dense, Layout::RowMajor, Config::SHAPE_K,
-                                     Config::SHAPE_N, Config::BLOCK_K,
+                                     Config::SHAPE_N, Config::BLOCK_K / 2,
                                      Config::BLOCK_N, Config::B_SWIZZLE);
   auto tma_d_desc =
       Config::SplitK == 1

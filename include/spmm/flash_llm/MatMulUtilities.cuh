@@ -53,7 +53,7 @@ __device__ __forceinline__ void CopyTileFromGlobalToShared_X_64(half* __restrict
     int       warp_id            = threadIdx.x / 32;
     int       TotalNumOfCopyUnit = NumOfRowsToCopy / COPY_UNIT_FP16_ROWS;
     const int MaxIteration =
-        (TotalNumOfCopyUnit - 1) / (TilingConfig::BLOCK_ROW_WARPS * TilingConfig::BLOCK_COL_WARPS) + 1;
+        ((TotalNumOfCopyUnit - 1) / (TilingConfig::BLOCK_ROW_WARPS * TilingConfig::BLOCK_COL_WARPS) + 1) / 2;
 //
 #pragma unroll
     for (int i = 0; i < MaxIteration; i++) {
@@ -106,7 +106,7 @@ __device__ __forceinline__ void PipelinedCoreComputations(float c[][REG_PER_C_TE
         }
 // computations
 #pragma unroll
-        for (int i = 0; i < WARP_ROW_TENSORS; i++)
+        for (int i = 0; i < WARP_ROW_TENSORS / 2; i++)
 #pragma unroll
             for (int j = 0; j < TilingConfig::WARP_COL_TENSORS; j++) {
                 // MMA_FP16_M16N16K16( c_uint32_t[i + j*WARP_ROW_TENSORS], a_read[i], b_read[j] );
@@ -145,7 +145,7 @@ StoreToSharedMemoryFromRegister(float (*smem_CFrag)[TilingConfig::TILE_M + PADDI
     int lane_id = threadIdx.x % WARP_SIZE;
 //
 #pragma unroll
-    for (int i = 0; i < WARP_ROW_TENSORS; i++) {
+    for (int i = 0; i < WARP_ROW_TENSORS / 2; i++) {
 #pragma unroll
         for (int j = 0; j < TilingConfig::WARP_COL_TENSORS; j++) {
             // Dealing with one 16*16 Tensor

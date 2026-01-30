@@ -41,7 +41,7 @@ __device__ __forceinline__ void CopyTileFromGlobalToShared_X_64(half* __restrict
     int       warp_id            = threadIdx.x / 32;
     int       TotalNumOfCopyUnit = NumOfRowsToCopy / COPY_UNIT_FP16_ROWS;
     const int MaxIteration =
-        (TotalNumOfCopyUnit - 1) / (TilingConfig::BLOCK_ROW_WARPS * TilingConfig::BLOCK_COL_WARPS) + 1;
+        ((TotalNumOfCopyUnit - 1) / (TilingConfig::BLOCK_ROW_WARPS * TilingConfig::BLOCK_COL_WARPS) + 1) / 2;
 //
 #pragma unroll
     for (int i = 0; i < MaxIteration; i++) {
@@ -86,7 +86,7 @@ __device__ __forceinline__ void CopyTileFromGlobalToShared_Sparse(half* __restri
     if(Pred) {
     int threadPerBlock = blockDim.x;
     int NNZ_8 = (NNZ>>3);
-    for(int i = threadIdx.x; i < NNZ_8; i+= threadPerBlock) {
+    for(int i = threadIdx.x; i < NNZ_8 / 2; i+= threadPerBlock) {
         const half* GlobalPTR_Unit        =  GlobalPTR + i * 8;  
         half* __restrict__ SharedPTR_Unit = SharedPTR + i * 8; 
         cp_async<16>(SharedPTR_Unit, 
@@ -109,7 +109,7 @@ __device__ __forceinline__ void PipelinedCoreComputationsBitmap(float c[][REG_PE
         b, SharedMemoryPTR, warp_start_col, 0);
 // Sencond loading & first computation, so on
 #pragma unroll
-    for (int k = 0; k < BLOCK_K_TENSORS; k++) {
+    for (int k = 0; k < BLOCK_K_TENSORS / 2; k++) {
         uint32_t __restrict__(*b_read)[4]  = b;
         uint32_t __restrict__(*b_write)[4] = b;
         b_read += ((k) % 2) * TilingConfig::WARP_COL_TENSORS;

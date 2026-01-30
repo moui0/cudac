@@ -49,14 +49,14 @@ __device__ __forceinline__ void SpMM_CopyFromGlobalToReg(uint32_t*    Registers_
             Registers_GlobalToShared1[i * 4 + 0] = GlobalPTR1[index].x;
             Registers_GlobalToShared1[i * 4 + 1] = GlobalPTR1[index].y;
             Registers_GlobalToShared1[i * 4 + 2] = GlobalPTR1[index].z;
-            Registers_GlobalToShared1[i * 4 + 3] = GlobalPTR1[index].w;
+            // Registers_GlobalToShared1[i * 4 + 3] = GlobalPTR1[index].w;
         }
         if (TilingConfig::TILE_M == 256)
             if (index < NNZ_VECTOR_ThisTile2) {
                 Registers_GlobalToShared2[i * 4 + 0] = GlobalPTR2[index].x;
                 Registers_GlobalToShared2[i * 4 + 1] = GlobalPTR2[index].y;
                 Registers_GlobalToShared2[i * 4 + 2] = GlobalPTR2[index].z;
-                Registers_GlobalToShared2[i * 4 + 3] = GlobalPTR2[index].w;
+                // Registers_GlobalToShared2[i * 4 + 3] = GlobalPTR2[index].w;
             }
     }
 }
@@ -146,7 +146,7 @@ __device__ __forceinline__ void SpMM_DecompressFromRegisterToShared(half* __rest
     int Max_NNZ_ThreadLocal =
         (TilingConfig::TILE_M == 256) ? max(NNZ_ThreadLocal1, NNZ_ThreadLocal2) : NNZ_ThreadLocal1;
 #pragma unroll
-    for (int i = 0; i < SparseKernelConfig::NUM_REG_FOR_SPARSE_KERNEL / SparseKernelConfig::VECTOR_SIZE; i++) {
+    for (int i = 0; i < SparseKernelConfig::NUM_REG_FOR_SPARSE_KERNEL / SparseKernelConfig::VECTOR_SIZE / 2; i++) {
         if (i >= Max_NNZ_ThreadLocal)
             break;
 
