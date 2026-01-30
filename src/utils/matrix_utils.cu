@@ -1664,7 +1664,7 @@ public:
     }
 
     // put remaining unprocessed nnz to csr
-    if (i < redundant_idx.size()) printf("unreserved nnz in chain: %d\n", redundant_idx.size() - i);
+    // if (i < redundant_idx.size()) printf("unreserved nnz in chain: %d\n", redundant_idx.size() - i);
     while (i < redundant_idx.size()) {
       to_csr(redundant_idx[i++]);
     }
@@ -1733,6 +1733,8 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
   values = new float[compressed_len];
   residual_metas = new uint32_t[compressed_len / 32];
   reserve = new uint32_t[num_blocks * n_head * n_reserve];
+
+  long long cnt_nnz = 0;
   
   std::vector<std::vector<uint32_t>> _col_val(rows_);
   for (int row_block_start = 0; row_block_start < rows_; row_block_start += block_m) {
@@ -1784,6 +1786,7 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
         __col_val.insert(__col_val.end(), blk.col_val[i].begin(), blk.col_val[i].end());
       }
       nnz_max = max(nnz_max, int(__col_val.size()));
+      cnt_nnz += __col_val.size();
       // printf("%d\n", __col_val.size());
     }
   }
@@ -1792,6 +1795,7 @@ void SparseMatrix::Preprocess(int n_head, int n_reserve, int block_m, int block_
   // nnz_max = (nnz_max + align - 1) / align * align;
   // FIXME nnz_max == 0
   nnz_max = max(nnz_max, columns_ / block_k);
+  printf("total csr nnz: %lld\n", cnt_nnz);
   
 
   // transpose and copy `col_val`
